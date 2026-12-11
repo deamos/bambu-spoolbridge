@@ -20,7 +20,11 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
   const [jobs, setJobs] = useState<PrintJob[]>([]);
   const [kpis, setKpis] = useState<HistoryKpis | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
-  const [editing, setEditing] = useState<{ deduction: FilamentDeduction; filename: string } | null>(null);
+  const [editing, setEditing] = useState<{
+    deduction: FilamentDeduction;
+    filename: string;
+    printerId: number;
+  } | null>(null);
   const requestSeqRef = useRef(0);
 
   const loadData = async (showSpinner = false) => {
@@ -243,7 +247,9 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                             ) : null}
                             <button
                               type="button"
-                              onClick={() => setEditing({ deduction: d, filename: job.filename })}
+                              onClick={() =>
+                                setEditing({ deduction: d, filename: job.filename, printerId: job.printer_id })
+                              }
                               title="Click to reassign spool or adjust weight"
                               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-xs transition ${
                                 d.status === "pending_confirmation"
@@ -278,7 +284,11 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            setEditing({ deduction: job.deductions[0], filename: job.filename })
+                            setEditing({
+                              deduction: job.deductions[0],
+                              filename: job.filename,
+                              printerId: job.printer_id,
+                            })
                           }
                           className="inline-flex items-center gap-1.5 rounded-xl border border-borderSubtle bg-surfaceElevated px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-500"
                         >
@@ -299,9 +309,11 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
         <ReassignModal
           deduction={editing.deduction}
           filename={editing.filename}
+          printerId={editing.printerId}
+          printers={printers}
           onClose={() => setEditing(null)}
           onUpdated={() => {
-            loadData();
+            loadData(false);
             onHistoryChanged();
           }}
         />

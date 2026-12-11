@@ -1,11 +1,13 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { ArrowRight, Calculator, RefreshCw, X } from "lucide-react";
 import { api } from "../lib/api";
-import type { FilamentDeduction, SpoolmanSpool, WeightPreview } from "../types";
+import type { FilamentDeduction, Printer, SpoolmanSpool, WeightPreview } from "../types";
 
 interface ReassignModalProps {
   deduction: FilamentDeduction;
   filename: string;
+  printerId: number;
+  printers: Printer[];
   onClose: () => void;
   onUpdated: () => void;
 }
@@ -13,6 +15,8 @@ interface ReassignModalProps {
 export const ReassignModal: React.FC<ReassignModalProps> = ({
   deduction,
   filename,
+  printerId,
+  printers,
   onClose,
   onUpdated,
 }) => {
@@ -26,17 +30,89 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  // Map each Spoolman spool ID to all AMS slots where it is currently loaded
+  const { sameSlotSpoolId, sameSlotLabel, spoolLocations } = useMemo(() => {
+    const locations = new Map<number, string[]>();
+    const multiPrinter = printers.length > 1;
+    let matchedSpoolId: number | null = null;
+    let matchedSlotLabel = deduction.slot_label;
+
+    for (const p of printers) {
+      for (const unit of p.ams_units) {
+        for (const slot of unit.slots) {
+          if (slot.spoolman_spool_id) {
+            const loc = multiPrinter ? `${p.name} · ${slot.slot_label}` : slot.slot_label;
+            const existing = locations.get(slot.spoolman_spool_id) || [];
+            if (!existing.includes(loc)) {
+              existing.push(loc);
+              locations.set(slot.spoolman_spool_id, existing);
+            }
+          }
+          if (
+            p.id === printerId &&
+            (slot.global_tray_id === deduction.global_tray_id ||
+              slot.slot_label === deduction.slot_label)
+          ) {
+            matchedSlotLabel = slot.slot_label;
+            if (slot.spoolman_spool_id) {
+              matchedSpoolId = slot.spoolman_spool_id;
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      sameSlotSpoolId: matchedSpoolId,
+      sameSlotLabel: matchedSlotLabel,
+      spoolLocations: locations,
+    };
+  }, [printers, printerId, deduction.global_tray_id, deduction.slot_label]);
+
+  const { sameSlotSpool, otherMappedSpools, unmappedSpools } = useMemo(() => {
+    let same: SpoolmanSpool | null = null;
+    const mapped: SpoolmanSpool[] = [];
+    const unmapped: SpoolmanSpool[] = [];
+
+    for (const s of spools) {
+      if (sameSlotSpoolId && s.id === sameSlotSpoolId) {
+        same = s;
+      } else if (spoolLocations.has(s.id)) {
+        mapped.push(s);
+      } else {
+        unmapped.push(s);
+      }
+    }
+
+    return {
+      sameSlotSpool: same,
+      otherMappedSpools: mapped,
+      unmappedSpools: unmapped,
+    };
+  }, [spools, sameSlotSpoolId, spoolLocations]);
+
+  const formatSpoolOption = (s: SpoolmanSpool, includeLocation = true) => {
+    const locs = spoolLocations.get(s.id);
+    const locTag = includeLocation && locs && locs.length > 0 ? ` [${locs.join(", ")}]` : "";
+    return `#${s.id} · ${s.display_name}${locTag} (${s.material} · ${s.remaining_weight}g left)`;
+  };
+
   useEffect(() => {
     api
       .listSpools()
       .then((list) => {
         setSpools(list);
         if (!selectedSpoolId && list.length > 0) {
-          setSelectedSpoolId(list[0].id);
+          if (sameSlotSpoolId && list.some((s) => s.id === sameSlotSpoolId)) {
+            setSelectedSpoolId(sameSlotSpoolId);
+          } else {
+            const firstMapped = list.find((s) => spoolLocations.has(s.id));
+            setSelectedSpoolId(firstMapped ? firstMapped.id : list[0].id);
+          }
         }
       })
       .catch((err) => setError(err.message));
-  }, []);
+  }, [sameSlotSpoolId]);
 
   useEffect(() => {
     if (!selectedSpoolId) return;
@@ -119,17 +195,44 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
 
           {/* Select Correct Spoolman Spool */}
           <div>
-            <label className="block text-xs font-medium text-slate-300">Correct Spoolman Spool</label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-medium text-slate-300">Correct Spoolman Spool</label>
+              {selectedSpoolId && spoolLocations.has(selectedSpoolId) ? (
+                <span className="rounded-md bg-bambu/15 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-300">
+                  Mapped in {spoolLocations.get(selectedSpoolId)?.join(", ")}
+                </span>
+              ) : null}
+            </div>
             <select
               value={selectedSpoolId}
               onChange={(e) => setSelectedSpoolId(Number(e.target.value))}
               className="mt-1.5 w-full rounded-xl border border-borderSubtle bg-canvas px-3 py-2.5 text-sm text-slate-100 outline-none focus:border-bambu"
             >
-              {spools.map((s) => (
-                <option key={s.id} value={s.id}>
-                  #{s.id} · {s.display_name} ({s.material} · {s.remaining_weight}g left)
-                </option>
-              ))}
+              {sameSlotSpool ? (
+                <optgroup label={`Currently Mapped in Slot ${sameSlotLabel}`}>
+                  <option value={sameSlotSpool.id}>
+                    {formatSpoolOption(sameSlotSpool, true)}
+                  </option>
+                </optgroup>
+              ) : null}
+              {otherMappedSpools.length > 0 ? (
+                <optgroup label="Mapped in Other AMS Slots">
+                  {otherMappedSpools.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {formatSpoolOption(s, true)}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
+              {unmappedSpools.length > 0 ? (
+                <optgroup label={sameSlotSpool || otherMappedSpools.length > 0 ? "Other Spoolman Spools" : "Spoolman Spools"}>
+                  {unmappedSpools.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {formatSpoolOption(s, false)}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
             </select>
           </div>
 
