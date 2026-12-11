@@ -1,0 +1,32 @@
+services:
+  bambu-spoolbridge:
+    build: .
+    container_name: bambu-spoolbridge
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - TZ=America/New_York
+      - DATA_DIR=/data
+      # Optional: pre-configure your Spoolman URL (or set it in the Web UI under Settings)
+      - SPOOLMAN_URL=http://spoolman:7912
+      # "hold" (safest: hold unverified swapped slots for confirmation) or "auto_match"
+      - DEFAULT_SWAP_POLICY=hold
+    volumes:
+      - bambu_spoolbridge_data:/data
+
+  # Uncomment below if you also want to run Spoolman in the same Compose stack:
+  # spoolman:
+  #   image: ghcr.io/donkie/spoolman:latest
+  #   container_name: spoolman
+  #   restart: unless-stopped
+  #   ports:
+  #     - "7912:8000"
+  #   environment:
+  #     - TZ=America/New_York
+  #   volumes:
+  #     - spoolman_data:/home/app/.local/share/spoolman
+
+volumes:
+  bambu_spoolbridge_data:
+  # spoolman_data:

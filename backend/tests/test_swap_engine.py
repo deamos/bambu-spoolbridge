@@ -1,0 +1,177 @@
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from backend.app.database import Base
+from backend.app.models import AmsSlot, AmsUnit, Printer
+from backend.app.services.swap_engine import sync_printer_ams_telemetry
+
+
+def _make_db():
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine, future=True)
+    return Session()
+
+
+def _make_printer(db):
+    p = Printer(
+        name="X1C Lab",
+        model="X1-Carbon",
+        ip_address="192.168.1.50",
+        serial_number="SN_TEST_001",
+        access_code_enc="enc",
+    )
+    db.add(p)
+    db.flush()
+    return p
+
+
+def test_dynamic_10_spool_multi_ams_discovery_and_rfid_autolink():
+    db = _make_db()
+    printer = _make_printer(db)
+
+    spools = [
+        {
+            "id": 14,
+            "initial_weight": 1000.0,
+            "remaining_weight": 742.0,
+            "filament": {"name": "PLA Matte White", "material": "PLA", "color_hex": "F8FAFC", "vendor": {"name": "Bambu Lab"}},
+            "extra": {"bambu_tray_uuid": '"A1000000000000000000000000000001"'},
+        },
+        {
+            "id": 55,
+            "initial_weight": 500.0,
+            "remaining_weight": 460.0,
+            "filament": {"name": "PA6-CF Black", "material": "PA6-CF", "color_hex": "1E293B", "vendor": {"name": "Bambu Lab"}},
+            "extra": {"bambu_tray_uuid": '"C1000000000000000000000000000009"'},
+        },
+    ]
+
+    # 2x 4-slot AMS 2 Pro + 1x 1-slot AMS HT + 1x External Spool = 10 slots dynamically discovered
+    payload = {
+        "ams": {
+            "tray_exist_bits": "ff",
+            "ams": [
+                {
+                    "id": "0",
+                    "hw_ver": "AMS 2 Pro",
+                    "tray": [
+                        {"id": "0", "tray_uuid": "A1000000000000000000000000000001", "tray_type": "PLA", "tray_color": "F8FAFCFF", "remain": 74},
+                        {"id": "1", "tray_uuid": "", "tray_type": "PETG", "tray_color": "2563EBFF", "remain": 58},
+                        {"id": "2", "tray_uuid": "", "tray_type": "PLA", "tray_color": "111111FF", "remain": 30},
+                        {"id": "3", "tray_uuid": "", "tray_type": "PLA", "tray_color": "334155FF", "remain": 41},
+                    ],
+                },
+                {
+                    "id": "1",
+                    "hw_ver": "AMS 2 Pro",
+                    "tray": [
+                        {"id": "0", "tray_uuid": "", "tray_type": "PLA", "tray_color": "10B981FF", "remain": 89},
+                        {"id": "1", "tray_uuid": "", "tray_type": "PLA", "tray_color": "EAB308FF", "remain": 62},
+                        {"id": "2", "tray_uuid": "", "tray_type": "PLA", "tray_color": "DC2626FF", "remain": 95},
+                        {"id": "3", "tray_uuid": "", "tray_type": "PETG", "tray_color": "64748BFF", "remain": 21},
+                    ],
+                },
+                {
+                    "id": "128",
+                    "hw_ver": "AMS HT",
+                    "dry_time": 120,
+                    "dry_temp": 65,
+                    "tray": [
+                        {"id": "0", "tray_uuid": "C1000000000000000000000000000009", "tray_type": "PA6-CF", "tray_color": "1E293BFF", "remain": 46},
+                    ],
+                },
+            ],
+        },
+        "vt_tray": {"id": "254", "tray_uuid": "", "tray_type": "TPU", "tray_color": "CBD5E1FF", "remain": 62},
+    }
+
+    sync_printer_ams_telemetry(db, printer, payload, spools)
+    db.commit()
+
+    units = db.query(AmsUnit).filter(AmsUnit.printer_id == printer.id).all()
+    slots = db.query(AmsSlot).filter(AmsSlot.printer_id == printer.id).all()
+    assert len(units) == 4
+    assert len(slots) == 10
+
+    a1 = db.query(AmsSlot).filter(AmsSlot.slot_label == "A1").first()
+    assert a1.spoolman_spool_id == 14
+    assert a1.mapping_status == "linked"
+
+    ht = db.query(AmsSlot).filter(AmsSlot.ams_id == 128).first()
+    assert ht.spoolman_spool_id == 55
+    assert ht.mapping_status == "linked"
+
+
+def test_swap_detection_on_unknown_rfid_and_non_rfid_changes():
+    db = _make_db()
+    printer = _make_printer(db)
+
+    spools = [
+        {
+            "id": 8,
+            "initial_weight": 1000.0,
+            "remaining_weight": 310.0,
+            "filament": {"name": "PLA Black", "material": "PLA", "color_hex": "111111"},
+            "extra": {},
+        },
+        {
+            "id": 14,
+            "initial_weight": 1000.0,
+            "remaining_weight": 742.0,
+            "filament": {"name": "PLA White", "material": "PLA", "color_hex": "FFFFFF"},
+            "extra": {"bambu_tray_uuid": '"A1000000000000000000000000000001"'},
+        },
+    ]
+
+    initial_payload = {
+        "ams": {
+            "tray_exist_bits": "f",
+            "ams": [
+                {
+                    "id": "0",
+                    "tray": [
+                        {"id": "0", "tray_uuid": "A1000000000000000000000000000001", "tray_type": "PLA", "tray_color": "FFFFFFFF", "remain": 74},
+                        {"id": "1", "tray_uuid": "", "tray_type": "PLA", "tray_color": "111111FF", "remain": 30},
+                    ],
+                }
+            ],
+        }
+    }
+    sync_printer_ams_telemetry(db, printer, initial_payload, spools)
+
+    # Manually link non-RFID slot A2 to spool #8
+    a2 = db.query(AmsSlot).filter(AmsSlot.slot_label == "A2").first()
+    a2.spoolman_spool_id = 8
+    a2.spoolman_spool_name = "PLA Black"
+    a2.spoolman_remaining_g = 310.0
+    a2.mapping_status = "linked"
+    db.commit()
+
+    # Now swap A1 with an UNKNOWN RFID tag AND change A2's material/color (third-party swap)
+    swapped_payload = {
+        "ams": {
+            "tray_exist_bits": "f",
+            "ams": [
+                {
+                    "id": "0",
+                    "tray": [
+                        {"id": "0", "tray_uuid": "99999999999999999999999999999999", "tray_type": "PETG-HF", "tray_color": "F97316FF", "remain": 100},
+                        {"id": "1", "tray_uuid": "", "tray_type": "PETG", "tray_color": "00FF00FF", "remain": 90},
+                    ],
+                }
+            ],
+        }
+    }
+    events = sync_printer_ams_telemetry(db, printer, swapped_payload, spools)
+    db.commit()
+
+    assert len(events) == 2
+    a1 = db.query(AmsSlot).filter(AmsSlot.slot_label == "A1").first()
+    a2 = db.query(AmsSlot).filter(AmsSlot.slot_label == "A2").first()
+    assert a1.mapping_status == "swap_detected"
+    assert a1.spoolman_spool_id is None
+    assert a1.previous_spoolman_spool_id == 14
+    assert a2.mapping_status == "swap_detected"
+    assert a2.spoolman_spool_id is None
+    assert a2.previous_spoolman_spool_id == 8

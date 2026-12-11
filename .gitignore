@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.db
+*.sqlite3
+.env
+data/
+node_modules/
+frontend/dist/
+.pytest_cache/
+.DS_Store

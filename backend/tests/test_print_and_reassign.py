@@ -1,0 +1,216 @@
+import asyncio
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from backend.app.database import Base
+from backend.app.models import AmsSlot, AmsUnit, DeductionAdjustment, Printer
+from backend.app.schemas import ReassignDeductionRequest
+from backend.app.services.print_tracker import (
+    finalize_print_job,
+    record_print_progress,
+    start_or_attach_print_job,
+)
+from backend.app.services.reassignment import reassign_or_adjust_deduction
+from backend.app.services.spoolman import SpoolmanError
+from backend.app.services.threemf_parser import SliceFilamentUsage, ThreeMFMetadata
+
+
+class FakeSpoolmanClient:
+    """In-memory mock Spoolman client verifying PUT /use, PATCH used_weight refund, and rollback."""
+
+    def __init__(self, spools: dict[int, dict], fail_on_use_ids: set[int] | None = None):
+        self.configured = True
+        self.spools = spools
+        self.fail_on_use_ids = fail_on_use_ids or set()
+        self.calls: list[tuple[str, int, float]] = []
+
+    async def get_spool(self, spool_id: int) -> dict:
+        return dict(self.spools[spool_id])
+
+    async def use_weight(self, spool_id: int, grams: float) -> dict:
+        if spool_id in self.fail_on_use_ids:
+            raise SpoolmanError("Simulated Spoolman failure")
+        self.calls.append(("use", spool_id, grams))
+        sp = self.spools[spool_id]
+        sp["used_weight"] = round(sp.get("used_weight", 0.0) + grams, 3)
+        sp["remaining_weight"] = round(max(0.0, sp["initial_weight"] - sp["used_weight"]), 3)
+        return dict(sp)
+
+    async def refund_weight(self, spool_id: int, grams: float) -> dict:
+        self.calls.append(("refund", spool_id, grams))
+        sp = self.spools[spool_id]
+        sp["used_weight"] = round(max(0.0, sp.get("used_weight", 0.0) - grams), 3)
+        sp["remaining_weight"] = round(max(0.0, sp["initial_weight"] - sp["used_weight"]), 3)
+        return dict(sp)
+
+
+def _setup_printer_and_slots():
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine, future=True)()
+
+    printer = Printer(
+        name="X1C",
+        model="X1-Carbon",
+        ip_address="192.168.1.50",
+        serial_number="SN_PRINT_01",
+        access_code_enc="enc",
+    )
+    db.add(printer)
+    db.flush()
+
+    unit = AmsUnit(printer_id=printer.id, ams_id=0, unit_type="AMS 2 Pro", label="AMS 2 Pro · Unit A", slot_count=4)
+    db.add(unit)
+    db.flush()
+
+    slot_a1 = AmsSlot(
+        printer_id=printer.id,
+        ams_unit_id=unit.id,
+        ams_id=0,
+        tray_id=0,
+        global_tray_id=0,
+        slot_label="A1",
+        is_present=True,
+        tray_type="PLA",
+        tray_color="#111111",
+        spoolman_spool_id=8,
+        spoolman_spool_name="PLA Black",
+        spoolman_remaining_g=500.0,
+        spoolman_initial_g=1000.0,
+        mapping_status="linked",
+    )
+    slot_a2 = AmsSlot(
+        printer_id=printer.id,
+        ams_unit_id=unit.id,
+        ams_id=0,
+        tray_id=1,
+        global_tray_id=1,
+        slot_label="A2",
+        is_present=True,
+        tray_type="PLA",
+        tray_color="#111111",
+        spoolman_spool_id=19,
+        spoolman_spool_name="PLA Black Backup",
+        spoolman_remaining_g=1000.0,
+        spoolman_initial_g=1000.0,
+        mapping_status="linked",
+    )
+    db.add_all([slot_a1, slot_a2])
+    db.commit()
+    return db, printer
+
+
+def test_mid_print_auto_refill_splits_across_both_spools():
+    db, printer = _setup_printer_and_slots()
+    spools = {
+        8: {"id": 8, "initial_weight": 1000.0, "used_weight": 500.0, "remaining_weight": 500.0, "filament": {"name": "PLA Black", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+        19: {"id": 19, "initial_weight": 1000.0, "used_weight": 0.0, "remaining_weight": 1000.0, "filament": {"name": "PLA Black Backup", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+    }
+    client = FakeSpoolmanClient(spools)
+
+    meta = ThreeMFMetadata(
+        filename="Multiboard.3mf",
+        filaments=[SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#111111", used_grams=100.0, used_mm=33500.0)],
+    )
+    job, runtime = start_or_attach_print_job(db, printer, "Multiboard.3mf", "T1", [0], meta, total_layers=200)
+
+    # Printing on A1 (tray 0) up to layer 120 (60%), then AMS Auto-Refill switches to A2 (tray 1)
+    record_print_progress(db, job, runtime, 40, 80, 200, 30, active_tray_id=0)
+    refill = record_print_progress(db, job, runtime, 60, 120, 200, 20, active_tray_id=1)
+    assert refill is True
+    assert job.auto_refill_occurred is True
+
+    asyncio.run(finalize_print_job(db, job, runtime, "completed", client, list(spools.values())))
+    db.commit()
+
+    assert len(job.deductions) == 2
+    assert job.deductions[0].spoolman_spool_id == 8
+    assert job.deductions[0].deducted_grams == 60.0
+    assert job.deductions[1].spoolman_spool_id == 19
+    assert job.deductions[1].deducted_grams == 40.0
+    assert spools[8]["remaining_weight"] == 440.0
+    assert spools[19]["remaining_weight"] == 960.0
+
+
+def test_retroactive_reassignment_refunds_old_recalculates_density_and_updates_live_slot():
+    db, printer = _setup_printer_and_slots()
+    spools = {
+        8: {"id": 8, "initial_weight": 1000.0, "used_weight": 200.0, "remaining_weight": 800.0, "filament": {"name": "PLA Black", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+        30: {"id": 30, "initial_weight": 1000.0, "used_weight": 0.0, "remaining_weight": 1000.0, "filament": {"name": "ABS Black", "material": "ABS", "color_hex": "111111", "density": 1.04, "diameter": 1.75}},
+    }
+    client = FakeSpoolmanClient(spools)
+
+    # Print originally deducted 50g (16750mm) from Spool #8 (PLA 1.24 g/cm3)
+    meta = ThreeMFMetadata(
+        filename="Bracket.3mf",
+        filaments=[SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#111111", used_grams=50.0, used_mm=16750.0)],
+    )
+    job, runtime = start_or_attach_print_job(db, printer, "Bracket.3mf", "T2", [0], meta, total_layers=100)
+    asyncio.run(finalize_print_job(db, job, runtime, "completed", client, list(spools.values())))
+    db.commit()
+    assert spools[8]["used_weight"] == 250.0
+
+    # User realizes Spool #30 (ABS 1.04 g/cm3) was actually in Slot A1!
+    ded = job.deductions[0]
+    req = ReassignDeductionRequest(
+        new_spoolman_spool_id=30,
+        use_density_recalculation=True,
+        also_update_live_slot=True,
+        note="Swapped PLA for ABS before print",
+    )
+    asyncio.run(reassign_or_adjust_deduction(db, ded, req, client))
+    db.commit()
+
+    # Old spool #8 was fully refunded back to 200.0g used (800.0g remaining)
+    assert spools[8]["used_weight"] == 200.0
+    assert spools[8]["remaining_weight"] == 800.0
+    # New spool #30 was charged density-adjusted ABS weight (~41.9g instead of 50g PLA!)
+    assert 41.0 < spools[30]["used_weight"] < 43.0
+    assert ded.spoolman_spool_id == 30
+    assert ded.status == "adjusted"
+
+    # Live AMS Slot A1 was also updated to Spool #30
+    slot_a1 = db.query(AmsSlot).filter(AmsSlot.slot_label == "A1").first()
+    assert slot_a1.spoolman_spool_id == 30
+
+    # Audit log recorded
+    adj = db.query(DeductionAdjustment).filter(DeductionAdjustment.deduction_id == ded.id).first()
+    assert adj is not None
+    assert adj.old_spool_id == 8
+    assert adj.new_spool_id == 30
+    assert adj.recalculated_by_density is True
+    assert adj.updated_live_slot is True
+
+
+def test_reassignment_rolls_back_refund_if_charging_new_spool_fails():
+    db, printer = _setup_printer_and_slots()
+    spools = {
+        8: {"id": 8, "initial_weight": 1000.0, "used_weight": 200.0, "remaining_weight": 800.0, "filament": {"name": "PLA Black", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+        99: {"id": 99, "initial_weight": 1000.0, "used_weight": 0.0, "remaining_weight": 1000.0, "filament": {"name": "Archived Spool", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+    }
+    client = FakeSpoolmanClient(spools, fail_on_use_ids={99})
+
+    meta = ThreeMFMetadata(
+        filename="Test.3mf",
+        filaments=[SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#111111", used_grams=30.0, used_mm=10000.0)],
+    )
+    job, runtime = start_or_attach_print_job(db, printer, "Test.3mf", "T3", [0], meta, total_layers=50)
+    asyncio.run(finalize_print_job(db, job, runtime, "completed", client, list(spools.values())))
+    db.commit()
+    assert spools[8]["used_weight"] == 230.0
+
+    try:
+        asyncio.run(
+            reassign_or_adjust_deduction(
+                db,
+                job.deductions[0],
+                ReassignDeductionRequest(new_spoolman_spool_id=99),
+                client,
+            )
+        )
+        assert False, "Expected SpoolmanError"
+    except SpoolmanError:
+        pass
+
+    # Spool #8 must remain at 230.0g used because the refund was rolled back!
+    assert spools[8]["used_weight"] == 230.0

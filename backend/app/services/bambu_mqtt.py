@@ -1,0 +1,291 @@
+import asyncio
+import json
+import logging
+import ssl
+import threading
+import time
+from typing import Any, Optional
+
+import paho.mqtt.client as mqtt
+
+from ..config import settings
+from ..database import db_session
+from ..models import AppSetting, PrintJob, Printer, utcnow
+from .print_tracker import (
+    ActivePrintRuntime,
+    finalize_print_job,
+    record_print_progress,
+    start_or_attach_print_job,
+)
+from .spoolman import SpoolmanClient
+from .swap_engine import sync_printer_ams_telemetry
+from .threemf_parser import fetch_3mf_from_printer
+from .ws_manager import ws_manager
+
+logger = logging.getLogger(__name__)
+
+
+def _get_setting(db, key: str, default: str = "") -> str:
+    row = db.query(AppSetting).filter(AppSetting.key == key).first()
+    return row.value if row and row.value else default
+
+
+class PrinterMqttWorker:
+    """Manages a single Bambu Lab printer's local TLS MQTT connection (:8883)."""
+
+    def __init__(self, printer_id: int, manager: "BambuMqttManager") -> None:
+        self.printer_id = printer_id
+        self.manager = manager
+        self._client: Optional[mqtt.Client] = None
+        self._stop_event = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._last_gcode_state: str = "IDLE"
+        self._active_runtime: Optional[ActivePrintRuntime] = None
+        self._last_ams_sync_ts: float = 0.0
+        self._cached_spools: list[dict[str, Any]] = []
+
+    def start(self) -> None:
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._run_loop, daemon=True, name=f"mqtt-printer-{self.printer_id}")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._client:
+            try:
+                self._client.disconnect()
+            except Exception:
+                pass
+
+    def _run_loop(self) -> None:
+        with db_session() as db:
+            printer = db.query(Printer).filter(Printer.id == self.printer_id).first()
+            if not printer or not printer.enabled or printer.is_simulated:
+                return
+            ip_address = printer.ip_address
+            serial = printer.serial_number
+            access_code = settings.decrypt_secret(printer.access_code_enc)
+
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"spoolbridge-{serial}")
+        client.username_pw_set("bblp", access_code)
+
+        ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ssl_ctx.check_hostname = False
+        ssl_ctx.verify_mode = ssl.CERT_NONE
+        client.tls_set_context(ssl_ctx)
+
+        def on_connect(c, _userdata, _flags, reason_code, _props=None):
+            if reason_code == 0:
+                logger.info("Connected to Bambu MQTT for printer %s (%s)", serial, ip_address)
+                c.subscribe(f"device/{serial}/report")
+                # Request full state snapshot immediately
+                c.publish(
+                    f"device/{serial}/request",
+                    json.dumps({"pushing": {"sequence_id": "0", "command": "pushall"}}),
+                )
+                self._set_connected(True)
+            else:
+                logger.warning("MQTT connect failed for %s: %s", serial, reason_code)
+                self._set_connected(False)
+
+        def on_disconnect(_c, _userdata, _flags, _reason_code, _props=None):
+            self._set_connected(False)
+
+        def on_message(_c, _userdata, msg):
+            try:
+                payload = json.loads(msg.payload.decode("utf-8"))
+                if "print" in payload and isinstance(payload["print"], dict):
+                    self.manager.schedule_coro(self._handle_print_payload(payload["print"]))
+            except Exception as exc:
+                logger.debug("Ignoring malformed MQTT payload for %s: %s", serial, exc)
+
+        client.on_connect = on_connect
+        client.on_disconnect = on_disconnect
+        client.on_message = on_message
+        self._client = client
+
+        while not self._stop_event.is_set():
+            try:
+                client.connect(ip_address, 8883, keepalive=30)
+                client.loop_forever()
+            except Exception as exc:
+                logger.warning("MQTT loop error for printer %s (%s): %s", serial, ip_address, exc)
+                self._set_connected(False)
+            if not self._stop_event.is_set():
+                time.sleep(5)
+
+    def _set_connected(self, connected: bool) -> None:
+        with db_session() as db:
+            printer = db.query(Printer).filter(Printer.id == self.printer_id).first()
+            if printer:
+                printer.connected = connected
+                printer.last_seen = utcnow()
+        self.manager.schedule_coro(ws_manager.broadcast("printer_status", {"printer_id": self.printer_id, "connected": connected}))
+
+    async def _handle_print_payload(self, print_data: dict[str, Any]) -> None:
+        with db_session() as db:
+            printer = db.query(Printer).filter(Printer.id == self.printer_id).first()
+            if not printer:
+                return
+
+            spoolman_url = _get_setting(db, "spoolman_url", settings.default_spoolman_url)
+            swap_policy = _get_setting(db, "swap_policy", settings.default_swap_policy)
+            spoolman_client = SpoolmanClient(spoolman_url)
+
+            # Refresh Spoolman spool cache every 15s (or immediately on state transitions)
+            now = time.monotonic()
+            if spoolman_client.configured and (now - self._last_ams_sync_ts > 15.0 or not self._cached_spools):
+                try:
+                    self._cached_spools = await spoolman_client.list_spools()
+                    self._last_ams_sync_ts = now
+                except Exception as exc:
+                    logger.debug("Spoolman cache refresh failed: %s", exc)
+
+            # Update printer live telemetry
+            printer.connected = True
+            printer.last_seen = utcnow()
+            if "nozzle_temper" in print_data:
+                printer.nozzle_temp = float(print_data["nozzle_temper"] or 0.0)
+            if "bed_temper" in print_data:
+                printer.bed_temp = float(print_data["bed_temper"] or 0.0)
+            if "chamber_temper" in print_data:
+                printer.chamber_temp = float(print_data["chamber_temper"] or 0.0)
+
+            ams_data = print_data.get("ams") or {}
+            tray_now_raw = ams_data.get("tray_now")
+            if tray_now_raw is not None:
+                try:
+                    printer.active_tray_id = int(tray_now_raw)
+                except (TypeError, ValueError):
+                    pass
+
+            # 1. Dynamic multi-AMS & External Spool telemetry + 4-Layer Swap Detection
+            swap_events = []
+            if "ams" in print_data or "vt_tray" in print_data:
+                swap_events = sync_printer_ams_telemetry(db, printer, print_data, self._cached_spools)
+
+            # 2. Print Job Lifecycle & Auto-Refill Tracking
+            gcode_state = str(print_data.get("gcode_state") or printer.gcode_state or "IDLE").upper()
+            printer.gcode_state = gcode_state
+
+            prev_state = self._last_gcode_state
+            self._last_gcode_state = gcode_state
+
+            if gcode_state in ("RUNNING", "PREPARE"):
+                active_job = (
+                    db.query(PrintJob)
+                    .filter(PrintJob.printer_id == printer.id, PrintJob.status == "printing")
+                    .order_by(PrintJob.started_at.desc())
+                    .first()
+                )
+                if not active_job and prev_state not in ("RUNNING", "PREPARE", "PAUSE"):
+                    filename = str(print_data.get("subtask_name") or print_data.get("gcode_file") or "Print.3mf")
+                    task_id = str(print_data.get("task_id") or "")
+                    ams_mapping = print_data.get("ams_mapping") or []
+                    if not isinstance(ams_mapping, list):
+                        ams_mapping = []
+                    access_code = settings.decrypt_secret(printer.access_code_enc)
+
+                    # Fetch .3mf metadata off the event loop via local FTPS
+                    meta = await asyncio.to_thread(
+                        fetch_3mf_from_printer,
+                        printer.ip_address,
+                        access_code,
+                        str(print_data.get("gcode_file") or filename),
+                    )
+                    active_job, self._active_runtime = start_or_attach_print_job(
+                        db=db,
+                        printer=printer,
+                        filename=filename,
+                        task_id=task_id,
+                        ams_mapping=[int(x) for x in ams_mapping if isinstance(x, (int, str)) and str(x).lstrip("-").isdigit()],
+                        metadata=meta,
+                        total_layers=int(print_data.get("total_layer_num") or 0),
+                    )
+
+                if active_job:
+                    if not self._active_runtime or self._active_runtime.job_id != active_job.id:
+                        self._active_runtime = ActivePrintRuntime(job_id=active_job.id)
+                    record_print_progress(
+                        db=db,
+                        job=active_job,
+                        runtime=self._active_runtime,
+                        progress_percent=int(print_data.get("mc_percent") or active_job.progress_percent),
+                        layer_num=int(print_data.get("layer_num") or active_job.layer_num),
+                        total_layer_num=int(print_data.get("total_layer_num") or active_job.total_layer_num),
+                        remaining_minutes=int(print_data.get("mc_remaining_time") or active_job.remaining_minutes),
+                        active_tray_id=printer.active_tray_id,
+                    )
+
+            elif gcode_state in ("FINISH", "FAILED", "IDLE") and prev_state in ("RUNNING", "PAUSE", "PREPARE"):
+                active_job = (
+                    db.query(PrintJob)
+                    .filter(PrintJob.printer_id == printer.id, PrintJob.status == "printing")
+                    .order_by(PrintJob.started_at.desc())
+                    .first()
+                )
+                if active_job:
+                    final_status = "completed" if gcode_state == "FINISH" else "canceled"
+                    # Refresh Spoolman list right before deduction
+                    if spoolman_client.configured:
+                        try:
+                            self._cached_spools = await spoolman_client.list_spools()
+                        except Exception:
+                            pass
+                    await finalize_print_job(
+                        db=db,
+                        job=active_job,
+                        runtime=self._active_runtime,
+                        final_status=final_status,
+                        spoolman_client=spoolman_client,
+                        spoolman_spools=self._cached_spools,
+                        swap_policy=swap_policy,
+                    )
+                    self._active_runtime = None
+
+            if swap_events:
+                await ws_manager.broadcast(
+                    "swap_detected",
+                    {"printer_id": printer.id, "slots": [ev.slot_label for ev in swap_events]},
+                )
+            await ws_manager.broadcast("telemetry_update", {"printer_id": printer.id})
+
+
+class BambuMqttManager:
+    """Coordinates MQTT workers for all configured Bambu Lab printers."""
+
+    def __init__(self) -> None:
+        self._workers: dict[int, PrinterMqttWorker] = {}
+        self._loop: Optional[asyncio.AbstractEventLoop] = None
+
+    def set_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+
+    def schedule_coro(self, coro) -> None:
+        if self._loop and self._loop.is_running():
+            asyncio.run_coroutine_threadsafe(coro, self._loop)
+
+    def start_all(self) -> None:
+        with db_session() as db:
+            printers = db.query(Printer).filter(Printer.enabled.is_(True), Printer.is_simulated.is_(False)).all()
+            ids = [p.id for p in printers]
+        for pid in ids:
+            self.start_printer(pid)
+
+    def start_printer(self, printer_id: int) -> None:
+        self.stop_printer(printer_id)
+        worker = PrinterMqttWorker(printer_id, self)
+        self._workers[printer_id] = worker
+        worker.start()
+
+    def stop_printer(self, printer_id: int) -> None:
+        worker = self._workers.pop(printer_id, None)
+        if worker:
+            worker.stop()
+
+    def stop_all(self) -> None:
+        for pid in list(self._workers.keys()):
+            self.stop_printer(pid)
+
+
+mqtt_manager = BambuMqttManager()

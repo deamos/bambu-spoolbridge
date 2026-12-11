@@ -1,0 +1,321 @@
+import logging
+import math
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+from sqlalchemy.orm import Session
+
+from ..models import AmsSlot, FilamentDeduction, PrintJob, Printer, utcnow
+from .color_match import rank_spool_recommendations
+from .spoolman import SpoolmanClient, format_spool_display_name, normalize_hex_color
+from .threemf_parser import ThreeMFMetadata
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class AutoRefillTransition:
+    from_global_tray_id: int
+    to_global_tray_id: int
+    at_progress_fraction: float
+
+
+@dataclass
+class ActivePrintRuntime:
+    job_id: int
+    ams_mapping: list[int] = field(default_factory=list)
+    last_active_tray: Optional[int] = None
+    refill_transitions: list[AutoRefillTransition] = field(default_factory=list)
+
+
+def calculate_weight_from_length_mm(length_mm: float, density: float, diameter: float = 1.75) -> float:
+    """Convert extruded filament length (mm) to grams using Spoolman filament density (g/cm^3) and diameter (mm)."""
+    if length_mm <= 0 or density <= 0 or diameter <= 0:
+        return 0.0
+    radius_mm = diameter / 2.0
+    volume_mm3 = math.pi * (radius_mm ** 2) * length_mm
+    volume_cm3 = volume_mm3 / 1000.0
+    return round(volume_cm3 * density, 3)
+
+
+def _find_slot_by_global_tray(db: Session, printer_id: int, global_tray_id: int) -> Optional[AmsSlot]:
+    return (
+        db.query(AmsSlot)
+        .filter(AmsSlot.printer_id == printer_id, AmsSlot.global_tray_id == global_tray_id)
+        .first()
+    )
+
+
+def start_or_attach_print_job(
+    db: Session,
+    printer: Printer,
+    filename: str,
+    task_id: str,
+    ams_mapping: list[int],
+    metadata: Optional[ThreeMFMetadata],
+    total_layers: int = 0,
+) -> tuple[PrintJob, ActivePrintRuntime]:
+    """Create a new PrintJob record with planned per-filament rows mapped to current AMS slots."""
+    job = PrintJob(
+        printer_id=printer.id,
+        task_id=task_id or "",
+        filename=filename or "Untitled.3mf",
+        status="printing",
+        progress_percent=0,
+        layer_num=0,
+        total_layer_num=total_layers,
+        metadata_source="3MF + MQTT" if (metadata and metadata.filaments) else "MQTT Fallback",
+        thumbnail_base64=metadata.thumbnail_base64 if metadata else "",
+    )
+    db.add(job)
+    db.flush()
+
+    if metadata and metadata.filaments:
+        for idx, fil in enumerate(metadata.filaments):
+            # Map virtual filament index to physical global tray ID via ams_mapping
+            map_idx = fil.virtual_id - 1 if fil.virtual_id > 0 else idx
+            global_tray_id = (
+                ams_mapping[map_idx]
+                if 0 <= map_idx < len(ams_mapping) and ams_mapping[map_idx] >= 0
+                else (printer.active_tray_id if printer.active_tray_id is not None else 0)
+            )
+            slot = _find_slot_by_global_tray(db, printer.id, global_tray_id)
+
+            ded = FilamentDeduction(
+                print_job_id=job.id,
+                slot_label=slot.slot_label if slot else f"Tray {global_tray_id}",
+                global_tray_id=global_tray_id,
+                virtual_filament_id=fil.virtual_id,
+                spoolman_spool_id=slot.spoolman_spool_id if (slot and slot.mapping_status == "linked") else None,
+                spool_name_snapshot=(
+                    slot.spoolman_spool_name
+                    if (slot and slot.mapping_status == "linked" and slot.spoolman_spool_name)
+                    else f"{fil.material} ({slot.slot_label if slot else 'Unmapped'})"
+                ),
+                color_hex_snapshot=slot.tray_color if slot else fil.color_hex,
+                material_snapshot=slot.tray_type if (slot and slot.tray_type) else fil.material,
+                planned_grams=fil.used_grams,
+                planned_mm=fil.used_mm,
+                deducted_grams=0.0,
+                deducted_mm=0.0,
+                status="pending_confirmation",
+            )
+            db.add(ded)
+
+    db.flush()
+    runtime = ActivePrintRuntime(job_id=job.id, ams_mapping=list(ams_mapping))
+    return job, runtime
+
+
+def record_print_progress(
+    db: Session,
+    job: PrintJob,
+    runtime: ActivePrintRuntime,
+    progress_percent: int,
+    layer_num: int,
+    total_layer_num: int,
+    remaining_minutes: int,
+    active_tray_id: Optional[int],
+) -> bool:
+    """
+    Update live print progress and detect mid-print AMS Auto-Refill backup spool failover.
+    Returns True if an Auto-Refill transition was newly detected.
+    """
+    job.progress_percent = max(0, min(100, progress_percent))
+    if layer_num >= 0:
+        job.layer_num = layer_num
+    if total_layer_num > 0:
+        job.total_layer_num = total_layer_num
+    if remaining_minutes >= 0:
+        job.remaining_minutes = remaining_minutes
+
+    refill_detected = False
+    if active_tray_id is not None and active_tray_id not in (255, -1):
+        prev_tray = runtime.last_active_tray
+        if prev_tray is not None and prev_tray != active_tray_id:
+            # Check if the new tray is NOT already one of the planned trays in this job
+            # (meaning it is a backup spool triggered by AMS Auto-Refill!)
+            planned_trays = {d.global_tray_id for d in job.deductions if not d.is_auto_refill_part}
+            if prev_tray in planned_trays and active_tray_id not in planned_trays:
+                fraction = _compute_completion_fraction(job)
+                runtime.refill_transitions.append(
+                    AutoRefillTransition(
+                        from_global_tray_id=prev_tray,
+                        to_global_tray_id=active_tray_id,
+                        at_progress_fraction=max(0.05, min(0.95, fraction)),
+                    )
+                )
+                job.auto_refill_occurred = True
+                refill_detected = True
+                logger.info(
+                    "Detected AMS Auto-Refill on job %s: tray %s -> %s at %.1f%%",
+                    job.id,
+                    prev_tray,
+                    active_tray_id,
+                    fraction * 100.0,
+                )
+        runtime.last_active_tray = active_tray_id
+
+    # Update live estimated consumption for active UI display
+    frac = _compute_completion_fraction(job)
+    for ded in job.deductions:
+        if ded.status == "pending_confirmation":
+            ded.deducted_grams = round(ded.planned_grams * frac, 2)
+            ded.deducted_mm = round(ded.planned_mm * frac, 1)
+
+    return refill_detected
+
+
+def _compute_completion_fraction(job: PrintJob) -> float:
+    if job.status == "completed":
+        return 1.0
+    if job.total_layer_num > 0 and job.layer_num > 0:
+        return max(0.0, min(1.0, job.layer_num / job.total_layer_num))
+    return max(0.0, min(1.0, job.progress_percent / 100.0))
+
+
+async def finalize_print_job(
+    db: Session,
+    job: PrintJob,
+    runtime: Optional[ActivePrintRuntime],
+    final_status: str,
+    spoolman_client: SpoolmanClient,
+    spoolman_spools: list[dict[str, Any]],
+    swap_policy: str = "hold",
+) -> PrintJob:
+    """
+    Finalize a print job (completed / canceled / failed), split any mid-print Auto-Refill failover
+    deductions across both spools, scale proportionally if canceled, and deduct from Spoolman
+    respecting the unverified swap safety policy.
+    """
+    job.status = final_status
+    job.finished_at = utcnow()
+    if final_status == "completed":
+        job.progress_percent = 100
+        if job.total_layer_num > 0:
+            job.layer_num = job.total_layer_num
+
+    completion_fraction = 1.0 if final_status == "completed" else _compute_completion_fraction(job)
+    spools_by_id = {int(s["id"]): s for s in spoolman_spools}
+
+    # 1. Apply mid-print Auto-Refill transitions by splitting affected deduction rows
+    if runtime and runtime.refill_transitions:
+        for transition in runtime.refill_transitions:
+            source_ded = next(
+                (
+                    d
+                    for d in job.deductions
+                    if d.global_tray_id == transition.from_global_tray_id and not d.is_auto_refill_part
+                ),
+                None,
+            )
+            if not source_ded:
+                continue
+
+            total_g = round(source_ded.planned_grams * completion_fraction, 3)
+            total_mm = round(source_ded.planned_mm * completion_fraction, 2)
+            split_ratio = min(1.0, transition.at_progress_fraction / max(completion_fraction, 0.01))
+            first_g = round(total_g * split_ratio, 3)
+            first_mm = round(total_mm * split_ratio, 2)
+            second_g = round(max(0.0, total_g - first_g), 3)
+            second_mm = round(max(0.0, total_mm - first_mm), 2)
+
+            source_ded.planned_grams = first_g
+            source_ded.planned_mm = first_mm
+            source_ded.deducted_grams = first_g
+            source_ded.deducted_mm = first_mm
+
+            backup_slot = _find_slot_by_global_tray(db, job.printer_id, transition.to_global_tray_id)
+            backup_ded = FilamentDeduction(
+                print_job_id=job.id,
+                slot_label=backup_slot.slot_label if backup_slot else f"Tray {transition.to_global_tray_id}",
+                global_tray_id=transition.to_global_tray_id,
+                virtual_filament_id=source_ded.virtual_filament_id,
+                spoolman_spool_id=(
+                    backup_slot.spoolman_spool_id
+                    if (backup_slot and backup_slot.mapping_status == "linked")
+                    else None
+                ),
+                spool_name_snapshot=(
+                    backup_slot.spoolman_spool_name
+                    if (backup_slot and backup_slot.mapping_status == "linked" and backup_slot.spoolman_spool_name)
+                    else f"{source_ded.material_snapshot} (Backup {backup_slot.slot_label if backup_slot else transition.to_global_tray_id})"
+                ),
+                color_hex_snapshot=backup_slot.tray_color if backup_slot else source_ded.color_hex_snapshot,
+                material_snapshot=backup_slot.tray_type if (backup_slot and backup_slot.tray_type) else source_ded.material_snapshot,
+                planned_grams=second_g,
+                planned_mm=second_mm,
+                deducted_grams=second_g,
+                deducted_mm=second_mm,
+                status="pending_confirmation",
+                is_auto_refill_part=True,
+            )
+            job.deductions.append(backup_ded)
+        db.flush()
+
+    # 2. Execute Spoolman deductions for each filament row
+    for ded in job.deductions:
+        if not ded.is_auto_refill_part and not (runtime and any(t.from_global_tray_id == ded.global_tray_id for t in runtime.refill_transitions)):
+            ded.deducted_grams = round(ded.planned_grams * completion_fraction, 3)
+            ded.deducted_mm = round(ded.planned_mm * completion_fraction, 2)
+
+        if ded.deducted_grams <= 0:
+            ded.status = "skipped"
+            continue
+
+        slot = _find_slot_by_global_tray(db, job.printer_id, ded.global_tray_id)
+        target_spool_id = ded.spoolman_spool_id
+
+        # Guardrail: If the slot is currently flagged as swap_detected or unmapped
+        if slot and slot.mapping_status != "linked":
+            target_spool_id = None
+            if swap_policy == "auto_match" and spoolman_spools:
+                recs = rank_spool_recommendations(
+                    spools=spoolman_spools,
+                    detected_material=slot.tray_type or ded.material_snapshot,
+                    detected_color=slot.tray_color or ded.color_hex_snapshot,
+                    detected_tray_uuid=slot.tray_uuid,
+                    detected_sub_brands=slot.tray_sub_brands,
+                )
+                if recs and recs[0].score >= 70.0:
+                    target_spool_id = recs[0].spool_id
+                    ded.spoolman_spool_id = target_spool_id
+                    ded.spool_name_snapshot = recs[0].display_name
+                    ded.color_hex_snapshot = recs[0].color_hex
+                    ded.density_snapshot = recs[0].density
+                    ded.diameter_snapshot = recs[0].diameter
+
+        if target_spool_id is None:
+            # Hold safely in Pending Confirmation queue!
+            ded.status = "pending_confirmation"
+            continue
+
+        # Capture accurate spool density/diameter snapshot
+        spool_meta = spools_by_id.get(target_spool_id)
+        if spool_meta:
+            fil = spool_meta.get("filament") or {}
+            ded.spool_name_snapshot = format_spool_display_name(spool_meta)
+            ded.color_hex_snapshot = normalize_hex_color(fil.get("color_hex"))
+            ded.material_snapshot = fil.get("material") or ded.material_snapshot
+            ded.density_snapshot = float(fil.get("density") or 1.24)
+            ded.diameter_snapshot = float(fil.get("diameter") or 1.75)
+
+        if spoolman_client.configured:
+            try:
+                updated_spool = await spoolman_client.use_weight(target_spool_id, ded.deducted_grams)
+                ded.status = "synced"
+                ded.error_message = ""
+                if slot and slot.spoolman_spool_id == target_spool_id:
+                    rem = updated_spool.get("remaining_weight")
+                    if rem is not None:
+                        slot.spoolman_remaining_g = round(float(rem), 1)
+            except Exception as exc:
+                logger.error("Failed to deduct %.2fg from Spoolman #%s: %s", ded.deducted_grams, target_spool_id, exc)
+                ded.status = "failed"
+                ded.error_message = str(exc)[:240]
+        else:
+            ded.status = "pending_confirmation"
+            ded.error_message = "Spoolman URL not configured"
+
+    db.flush()
+    return job

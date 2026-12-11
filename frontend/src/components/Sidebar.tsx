@@ -1,0 +1,91 @@
+import React from "react";
+import { Disc3, History, LayoutDashboard, Printer, Settings } from "lucide-react";
+
+export type NavTab = "dashboard" | "printers" | "history" | "inventory" | "settings";
+
+interface SidebarProps {
+  activeTab: NavTab;
+  onSelectTab: (tab: NavTab) => void;
+  openSwapCount: number;
+  pendingCount: number;
+}
+
+const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
+  { id: "printers", label: "Printers & AMS", icon: Printer },
+  { id: "history", label: "Print History", icon: History },
+  { id: "inventory", label: "Spoolman Inventory", icon: Disc3 },
+];
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  activeTab,
+  onSelectTab,
+  openSwapCount,
+  pendingCount,
+}) => {
+  return (
+    <aside className="flex w-60 shrink-0 flex-col border-r border-borderSubtle bg-[#0B0F14]">
+      {/* Brand */}
+      <div className="flex items-center gap-3 border-b border-borderSubtle px-5 py-4">
+        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-bambu/15 text-bambu ring-1 ring-bambu/40">
+          <Disc3 className="h-5 w-5" />
+        </div>
+        <div className="min-w-0">
+          <p className="truncate text-sm font-bold tracking-tight text-slate-100">Bambu SpoolBridge</p>
+          <p className="truncate text-[11px] text-slate-400">Bambu Lab × Spoolman</p>
+        </div>
+      </div>
+
+      {/* Main Nav */}
+      <nav className="flex-1 space-y-1 p-3">
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectTab(item.id)}
+              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+                active
+                  ? "bg-bambu/15 text-emerald-300 ring-1 ring-bambu/30"
+                  : "text-slate-400 hover:bg-surface hover:text-slate-200"
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Icon className="h-4 w-4" />
+                {item.label}
+              </span>
+              {item.id === "dashboard" && openSwapCount > 0 ? (
+                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                  {openSwapCount}
+                </span>
+              ) : null}
+              {item.id === "history" && pendingCount > 0 ? (
+                <span className="rounded-full bg-amber-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-300">
+                  {pendingCount}
+                </span>
+              ) : null}
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Bottom Settings */}
+      <div className="border-t border-borderSubtle p-3">
+        <button
+          type="button"
+          onClick={() => onSelectTab("settings")}
+          className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
+            activeTab === "settings"
+              ? "bg-bambu/15 text-emerald-300 ring-1 ring-bambu/30"
+              : "text-slate-400 hover:bg-surface hover:text-slate-200"
+          }`}
+        >
+          <Settings className="h-4 w-4" />
+          Settings
+        </button>
+      </div>
+    </aside>
+  );
+};
