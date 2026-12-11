@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, Box, CheckCircle2, Download, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import type { FilamentDeduction, HistoryKpis, Printer, PrintJob } from "../types";
@@ -19,26 +19,39 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
   const [printerFilter, setPrinterFilter] = useState<number | undefined>(undefined);
   const [jobs, setJobs] = useState<PrintJob[]>([]);
   const [kpis, setKpis] = useState<HistoryKpis | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [editing, setEditing] = useState<{ deduction: FilamentDeduction; filename: string } | null>(null);
+  const requestSeqRef = useRef(0);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (showSpinner = false) => {
+    const seq = ++requestSeqRef.current;
+    if (showSpinner) {
+      setInitialLoading(true);
+    }
     try {
       const [h, k] = await Promise.all([
         api.listHistory(days, printerFilter),
         api.getKpis(days, printerFilter),
       ]);
+      if (seq !== requestSeqRef.current) return;
       setJobs(h);
       setKpis(k);
     } finally {
-      setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setInitialLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    loadData();
-  }, [days, printerFilter, refreshToken]);
+    loadData(kpis === null);
+  }, [days, printerFilter]);
+
+  useEffect(() => {
+    if (refreshToken > 0) {
+      loadData(false);
+    }
+  }, [refreshToken]);
 
   const statusBadge = (job: PrintJob) => {
     if (job.auto_refill_occurred) {
@@ -184,7 +197,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-borderSubtle">
-              {loading ? (
+              {initialLoading ? (
                 <tr>
                   <td colSpan={5} className="px-5 py-10 text-center text-xs text-slate-400">
                     Loading print history…
