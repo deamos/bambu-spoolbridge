@@ -10,6 +10,7 @@ from ..schemas import (
     BambuCloudLoginRequest,
     BambuCloudLoginResponse,
     BambuCloudStatusOut,
+    BambuCloudUidUpdateRequest,
     BambuCloudVerifyRequest,
     PrinterOut,
 )
@@ -19,6 +20,7 @@ from ..services.bambu_cloud import (
     get_cloud_credentials,
     get_cloud_mqtt_host,
     save_cloud_credentials,
+    update_cloud_uid,
 )
 from ..services.bambu_mqtt import mqtt_manager
 from ..services.ws_manager import ws_manager
@@ -28,7 +30,7 @@ router = APIRouter(prefix="/api/bambu-cloud", tags=["bambu-cloud"])
 
 def _build_status(db: Session) -> BambuCloudStatusOut:
     creds = get_cloud_credentials(db)
-    connected = bool(creds["access_token"] and creds["uid"])
+    connected = bool(creds["access_token"])
     region = creds["region"]
     return BambuCloudStatusOut(
         connected=connected,
@@ -40,7 +42,25 @@ def _build_status(db: Session) -> BambuCloudStatusOut:
 
 
 @router.get("/status", response_model=BambuCloudStatusOut)
-def get_bambu_cloud_status(db: Session = Depends(get_db)):
+async def get_bambu_cloud_status(db: Session = Depends(get_db)):
+    creds = get_cloud_credentials(db)
+    if creds["access_token"] and not creds["uid"]:
+        client = BambuCloudClient(region=creds["region"])
+        resolved_uid = await client.fetch_user_uid(creds["access_token"])
+        if resolved_uid:
+            update_cloud_uid(db, resolved_uid)
+            mqtt_manager.restart_cloud_printers()
+    return _build_status(db)
+
+
+@router.patch("/uid", response_model=BambuCloudStatusOut)
+async def set_bambu_cloud_uid(payload: BambuCloudUidUpdateRequest, db: Session = Depends(get_db)):
+    creds = get_cloud_credentials(db)
+    if not creds["access_token"]:
+        raise HTTPException(status_code=401, detail="Not signed in to Bambu Cloud")
+    update_cloud_uid(db, payload.uid)
+    mqtt_manager.restart_cloud_printers()
+    await ws_manager.broadcast("bambu_cloud_changed", {"connected": True})
     return _build_status(db)
 
 

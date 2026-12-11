@@ -60,26 +60,59 @@ def get_cloud_mqtt_host(region: Optional[str] = "global") -> str:
     return CLOUD_REGIONS[normalize_region(region)]["mqtt_host"]
 
 
+def _normalize_uid_value(raw: Any) -> str:
+    if raw is None:
+        return ""
+    s = str(raw).strip()
+    if not s:
+        return ""
+    if s.startswith("u_"):
+        s = s[2:].strip()
+    return s
+
+
+def extract_uid_from_dict(data: Any) -> str:
+    """Extract Bambu numeric/string user ID from a JSON response dict (top-level or nested)."""
+    if not isinstance(data, dict):
+        return ""
+    for key in ("username", "uid", "uidStr", "user_id", "userId", "preferred_username"):
+        val = _normalize_uid_value(data.get(key))
+        if val:
+            return val
+    for nested_key in ("data", "user", "profile"):
+        nested = data.get(nested_key)
+        if isinstance(nested, dict):
+            val = extract_uid_from_dict(nested)
+            if val:
+                return val
+    return ""
+
+
 def extract_uid_from_jwt(token: str) -> str:
     """Decode JWT payload without signature verification to extract Bambu user ID."""
     if not token or token.count(".") < 2:
         return ""
+    payload_b64 = token.split(".")[1]
+    padding = "=" * (-len(payload_b64) % 4)
+    decoded: Optional[bytes] = None
+    for decoder in (base64.urlsafe_b64decode, base64.b64decode):
+        try:
+            decoded = decoder(payload_b64 + padding)
+            break
+        except Exception:
+            continue
+    if not decoded:
+        return ""
     try:
-        payload_b64 = token.split(".")[1]
-        padding = "=" * (-len(payload_b64) % 4)
-        decoded = base64.urlsafe_b64decode(payload_b64 + padding)
         payload = json.loads(decoded.decode("utf-8"))
-        username = str(payload.get("username") or "").strip()
-        if username.startswith("u_"):
-            return username[2:]
-        for key in ("uid", "sub", "preferred_username"):
-            val = payload.get(key)
-            if val is not None and str(val).strip():
-                s = str(val).strip()
-                return s[2:] if s.startswith("u_") else s
     except Exception:
         return ""
-    return ""
+    uid = extract_uid_from_dict(payload)
+    if not uid and isinstance(payload, dict):
+        uid = _normalize_uid_value(payload.get("sub"))
+    if not uid and isinstance(payload, dict):
+        logger.warning("Bambu Cloud JWT decoded but no UID claim found; keys=%s", list(payload.keys()))
+    return uid
 
 
 def _get_setting(db: Session, key: str, default: str = "") -> str:
@@ -124,9 +157,16 @@ def save_cloud_credentials(
 ) -> None:
     _set_setting(db, SETTING_CLOUD_EMAIL, email.strip())
     _set_setting(db, SETTING_CLOUD_REGION, normalize_region(region))
-    _set_setting(db, SETTING_CLOUD_UID, uid.strip())
+    _set_setting(db, SETTING_CLOUD_UID, _normalize_uid_value(uid))
     _set_setting(db, SETTING_CLOUD_TOKEN_ENC, settings.encrypt_secret(access_token.strip()))
     db.commit()
+
+
+def update_cloud_uid(db: Session, uid: str) -> str:
+    clean = _normalize_uid_value(uid)
+    _set_setting(db, SETTING_CLOUD_UID, clean)
+    db.commit()
+    return clean
 
 
 def clear_cloud_credentials(db: Session) -> None:
@@ -145,8 +185,9 @@ class BambuCloudClient:
         self.api_base = get_cloud_api_base(self.region)
         self.timeout = timeout
 
-    def _headers(self, access_token: Optional[str] = None) -> dict[str, str]:
-        headers = dict(BAMBU_CLOUD_HEADERS)
+    def _headers(self, access_token: Optional[str] = None, json_body: bool = False) -> dict[str, str]:
+        headers = {k: v for k, v in BAMBU_CLOUD_HEADERS.items() if json_body or k.lower() != "content-type"}
+        headers["Accept-Encoding"] = "gzip, deflate"
         if access_token:
             headers["Authorization"] = f"Bearer {access_token}"
         return headers
@@ -156,7 +197,7 @@ class BambuCloudClient:
         payload = {"email": email.strip(), "type": "codeLogin"}
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(url, headers=self._headers(), json=payload)
+                resp = await client.post(url, headers=self._headers(json_body=True), json=payload)
                 if resp.status_code == 200:
                     return True
                 logger.warning("Bambu Cloud sendemail/code failed: %s %s", resp.status_code, resp.text[:200])
@@ -165,26 +206,45 @@ class BambuCloudClient:
             logger.warning("Bambu Cloud sendemail/code error: %s", exc)
             return False
 
-    async def fetch_user_uid(self, access_token: str) -> str:
-        url = f"{self.api_base}/v1/design-user-service/my/preference"
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.get(url, headers=self._headers(access_token))
-                if resp.status_code == 200:
-                    data = resp.json()
-                    uid = data.get("uid")
-                    if uid is not None and str(uid).strip():
-                        return str(uid).strip()
-        except Exception as exc:
-            logger.debug("Bambu Cloud preference lookup failed: %s", exc)
-        return extract_uid_from_jwt(access_token)
+    async def fetch_user_uid(self, access_token: str, login_data: Optional[dict[str, Any]] = None) -> str:
+        # 1. Check login response JSON directly
+        if login_data:
+            uid = extract_uid_from_dict(login_data)
+            if uid:
+                return uid
+
+        # 2. Check JWT claims (fast, no extra network call)
+        jwt_uid = extract_uid_from_jwt(access_token)
+        if jwt_uid:
+            return jwt_uid
+
+        # 3. Query Bambu Cloud profile/preference endpoints
+        endpoints = (
+            f"{self.api_base}/v1/design-user-service/my/preference",
+            f"{self.api_base}/v1/design-user-service/my/profile",
+            f"{self.api_base}/v1/user-service/my/profile",
+        )
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            for url in endpoints:
+                try:
+                    resp = await client.get(url, headers=self._headers(access_token))
+                    if resp.status_code == 200:
+                        uid = extract_uid_from_dict(resp.json())
+                        if uid:
+                            return uid
+                        logger.warning("Bambu Cloud %s returned 200 without uid", url)
+                    else:
+                        logger.warning("Bambu Cloud %s returned HTTP %s", url, resp.status_code)
+                except Exception as exc:
+                    logger.warning("Bambu Cloud %s lookup failed: %s", url, exc)
+        return ""
 
     async def login(self, email: str, password: str) -> dict[str, Any]:
         url = f"{self.api_base}/v1/user-service/user/login"
         payload = {"account": email.strip(), "password": password}
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(url, headers=self._headers(), json=payload)
+                resp = await client.post(url, headers=self._headers(json_body=True), json=payload)
         except httpx.HTTPError as exc:
             return {"status": "network_error", "detail": f"Could not reach Bambu Cloud: {exc}"}
 
@@ -204,7 +264,7 @@ class BambuCloudClient:
 
         access_token = data.get("accessToken")
         if access_token:
-            uid = await self.fetch_user_uid(access_token)
+            uid = await self.fetch_user_uid(access_token, login_data=data)
             return {
                 "status": "success",
                 "access_token": access_token,
@@ -252,7 +312,7 @@ class BambuCloudClient:
 
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as client:
-                resp = await client.post(url, headers=self._headers(), json=payload)
+                resp = await client.post(url, headers=self._headers(json_body=True), json=payload)
         except httpx.HTTPError as exc:
             return {"status": "network_error", "detail": f"Could not reach Bambu Cloud: {exc}"}
 
@@ -277,7 +337,7 @@ class BambuCloudClient:
                 "detail": data.get("message") or "Verification failed — no access token returned",
             }
 
-        uid = await self.fetch_user_uid(access_token)
+        uid = await self.fetch_user_uid(access_token, login_data=data)
         return {
             "status": "success",
             "access_token": access_token,

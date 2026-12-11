@@ -126,6 +126,11 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   bambuCloudLogout: () => request<BambuCloudStatus>("/api/bambu-cloud/logout", { method: "POST" }),
+  updateBambuCloudUid: (uid: string) =>
+    request<BambuCloudStatus>("/api/bambu-cloud/uid", {
+      method: "PATCH",
+      body: JSON.stringify({ uid }),
+    }),
   listBambuCloudDevices: () => request<BambuCloudDevice[]>("/api/bambu-cloud/devices"),
   importBambuCloudDevices: (serialNumbers: string[] = []) =>
     request<Printer[]>("/api/bambu-cloud/import", {

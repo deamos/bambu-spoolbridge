@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { CheckCircle2, Cloud, Network, Plus, Sparkles, Trash2, Wifi, WifiOff } from "lucide-react";
+import { AlertCircle, CheckCircle2, Cloud, Network, Plus, Sparkles, Trash2, Wifi, WifiOff } from "lucide-react";
 import { api } from "../lib/api";
 import type { Printer } from "../types";
 
@@ -16,15 +16,18 @@ export const PrintersPage: React.FC<PrintersPageProps> = ({
   onOpenAddPrinter,
   onSeedDemo,
 }) => {
-  const [testResults, setTestResults] = useState<Record<number, string>>({});
+  const [testResults, setTestResults] = useState<Record<number, { ok: boolean; detail: string }>>({});
 
   const handleTest = async (id: number) => {
-    setTestResults((prev) => ({ ...prev, [id]: "Testing TLS MQTT :8883…" }));
+    setTestResults((prev) => ({ ...prev, [id]: { ok: true, detail: "Testing TLS MQTT :8883…" } }));
     try {
       const res = await api.testPrinter(id);
-      setTestResults((prev) => ({ ...prev, [id]: res.detail }));
+      setTestResults((prev) => ({ ...prev, [id]: { ok: res.reachable, detail: res.detail } }));
     } catch (err) {
-      setTestResults((prev) => ({ ...prev, [id]: err instanceof Error ? err.message : "Test failed" }));
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: { ok: false, detail: err instanceof Error ? err.message : "Test failed" },
+      }));
     }
   };
 
@@ -122,9 +125,17 @@ export const PrintersPage: React.FC<PrintersPageProps> = ({
               </div>
 
               {testResults[p.id] ? (
-                <p className="mt-3 flex items-center gap-1.5 rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-slate-300">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-bambu" />
-                  {testResults[p.id]}
+                <p
+                  className={`mt-3 flex items-center gap-1.5 rounded-lg bg-canvas px-3 py-2 font-mono text-xs ${
+                    testResults[p.id].ok ? "text-slate-300" : "text-amber-300"
+                  }`}
+                >
+                  {testResults[p.id].ok ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-bambu" />
+                  ) : (
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  )}
+                  {testResults[p.id].detail}
                 </p>
               ) : null}
 

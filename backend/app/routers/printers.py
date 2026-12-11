@@ -9,7 +9,12 @@ from ..config import settings
 from ..database import get_db
 from ..models import AmsSlot, AmsUnit, Printer, SwapEvent, utcnow
 from ..schemas import AmsSlotOut, PrinterCreate, PrinterOut, PrinterUpdate, SlotAssignRequest
-from ..services.bambu_cloud import get_cloud_credentials, get_cloud_mqtt_host
+from ..services.bambu_cloud import (
+    BambuCloudClient,
+    get_cloud_credentials,
+    get_cloud_mqtt_host,
+    update_cloud_uid,
+)
 from ..services.bambu_mqtt import mqtt_manager
 from ..services.spoolman import format_spool_display_name
 from ..services.swap_engine import sync_printer_ams_telemetry
@@ -106,18 +111,30 @@ async def delete_printer(printer_id: int, db: Session = Depends(get_db)):
 
 
 @router.post("/{printer_id}/test-connection")
-def test_printer_connection(printer_id: int, db: Session = Depends(get_db)):
+async def test_printer_connection(printer_id: int, db: Session = Depends(get_db)):
     printer = _load_printer(db, printer_id)
     if printer.is_simulated:
         return {"reachable": True, "mqtt_tls_ok": True, "detail": "Simulated demo printer online"}
 
     if (printer.connection_mode or "lan").lower() == "cloud":
         creds = get_cloud_credentials(db)
-        if not creds["access_token"] or not creds["uid"]:
+        if not creds["access_token"]:
             return {
                 "reachable": False,
                 "mqtt_tls_ok": False,
                 "detail": "Bambu Cloud account not signed in. Sign in under Settings → Bambu Cloud.",
+            }
+        uid = creds["uid"]
+        if not uid:
+            uid = await BambuCloudClient(region=creds["region"]).fetch_user_uid(creds["access_token"])
+            if uid:
+                update_cloud_uid(db, uid)
+                mqtt_manager.restart_cloud_printers()
+        if not uid:
+            return {
+                "reachable": False,
+                "mqtt_tls_ok": False,
+                "detail": "Signed in to Bambu Cloud, but Bambu User ID (uid) could not be auto-detected. Enter your numeric UID under Settings → Bambu Cloud.",
             }
         broker_host = get_cloud_mqtt_host(creds["region"])
         try:
@@ -127,7 +144,7 @@ def test_printer_connection(printer_id: int, db: Session = Depends(get_db)):
                     return {
                         "reachable": True,
                         "mqtt_tls_ok": True,
-                        "detail": f"Bambu Cloud TLS MQTT reachable on {broker_host}:8883 (u_{creds['uid']})",
+                        "detail": f"Bambu Cloud TLS MQTT reachable on {broker_host}:8883 (u_{uid})",
                     }
         except Exception as exc:
             return {"reachable": False, "mqtt_tls_ok": False, "detail": str(exc)}

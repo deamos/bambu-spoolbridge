@@ -44,6 +44,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [cloudDevices, setCloudDevices] = useState<BambuCloudDevice[]>([]);
   const [loadingDevices, setLoadingDevices] = useState(false);
   const [importingSerial, setImportingSerial] = useState<string | null>(null);
+  const [manualUid, setManualUid] = useState("");
 
   useEffect(() => {
     if (settings) {
@@ -180,6 +181,24 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setCloudError(err instanceof Error ? err.message : "Failed to list Bambu Cloud printers");
     } finally {
       setLoadingDevices(false);
+    }
+  };
+
+  const handleSaveManualUid = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualUid.trim()) return;
+    setCloudBusy(true);
+    setCloudError("");
+    setCloudMsg("");
+    try {
+      const updated = await api.updateBambuCloudUid(manualUid.trim());
+      setCloudStatus(updated);
+      setManualUid("");
+      setCloudMsg(`Saved Bambu UID (u_${updated.uid}) and restarted Cloud MQTT connections.`);
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : "Failed to save Bambu UID");
+    } finally {
+      setCloudBusy(false);
     }
   };
 
@@ -329,7 +348,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
                 <div>
                   <span className="text-slate-500">MQTT User:</span>{" "}
-                  <span className="font-mono text-slate-200">u_{cloudStatus.uid}</span>
+                  <span className="font-mono text-slate-200">
+                    {cloudStatus.uid ? `u_${cloudStatus.uid}` : "Not detected yet"}
+                  </span>
                 </div>
                 <div>
                   <span className="text-slate-500">Region:</span>{" "}
@@ -343,6 +364,40 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               </div>
             </div>
+
+            {!cloudStatus.uid ? (
+              <form
+                onSubmit={handleSaveManualUid}
+                className="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-200"
+              >
+                <p>
+                  Signed in, but your numeric Bambu User ID (UID) could not be auto-detected for Cloud MQTT. Enter your numeric UID (or <code className="text-amber-100">u_...</code>) below:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    required
+                    value={manualUid}
+                    onChange={(e) => setManualUid(e.target.value)}
+                    placeholder="e.g. 1234567890"
+                    className="min-w-[180px] flex-1 rounded-lg border border-amber-500/40 bg-canvas px-3 py-1.5 font-mono text-xs text-slate-100 outline-none focus:border-bambu"
+                  />
+                  <button
+                    type="submit"
+                    disabled={cloudBusy}
+                    className="rounded-lg bg-bambu px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-bambuHover disabled:opacity-50"
+                  >
+                    Save UID
+                  </button>
+                  <button
+                    type="button"
+                    onClick={loadCloudStatus}
+                    className="rounded-lg border border-amber-400/40 px-3 py-1.5 text-xs font-medium text-amber-100 hover:bg-amber-500/20"
+                  >
+                    Retry Auto-Detect
+                  </button>
+                </div>
+              </form>
+            ) : null}
 
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <button

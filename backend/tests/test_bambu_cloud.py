@@ -99,6 +99,12 @@ def test_bambu_cloud_api_login_verify_discover_and_import():
     ]
 
     with TestClient(app) as client:
+        # Ensure clean slate for test serials
+        for p in client.get("/api/printers").json():
+            if p["serial_number"] in ("01P00A99990001", "03919A00000002"):
+                client.delete(f"/api/printers/{p['id']}")
+        client.post("/api/bambu-cloud/logout")
+
         # Initially not signed in
         st = client.get("/api/bambu-cloud/status")
         assert st.status_code == 200
@@ -199,7 +205,45 @@ def test_bambu_cloud_api_login_verify_discover_and_import():
             assert good_cloud.json()["connection_mode"] == "cloud"
             assert good_cloud.json()["ip_address"] == ""
 
-        # Step 5: Logout clears credentials
+        # Step 5: Logout clears credentials and clean up test printers
         out = client.post("/api/bambu-cloud/logout")
         assert out.status_code == 200
         assert out.json()["connected"] is False
+        for p in client.get("/api/printers").json():
+            if p["serial_number"] in ("01P00A99990001", "03919A00000002"):
+                client.delete(f"/api/printers/{p['id']}")
+
+
+def test_bambu_cloud_connected_when_uid_initially_missing_and_manual_uid():
+    os.environ["DATA_DIR"] = tempfile.mkdtemp(prefix="spoolbridge_cloud_uid_test_")
+    from backend.app.main import app
+
+    with TestClient(app) as client:
+        with patch.object(
+            BambuCloudClient,
+            "login",
+            new=AsyncMock(
+                return_value={
+                    "status": "success",
+                    "access_token": "opaque_non_jwt_token",
+                    "uid": "",
+                    "detail": "Signed in",
+                }
+            ),
+        ):
+            res = client.post(
+                "/api/bambu-cloud/login",
+                json={"email": "maker@example.com", "password": "secret", "region": "global"},
+            )
+            assert res.status_code == 200
+            body = res.json()
+            assert body["status"] == "success"
+            assert body["account"]["connected"] is True
+            assert body["account"]["uid"] == ""
+
+        # Updating UID normalizes u_ prefix
+        with patch("backend.app.routers.bambu_cloud.mqtt_manager.restart_cloud_printers"):
+            upd = client.patch("/api/bambu-cloud/uid", json={"uid": "u_777888999"})
+            assert upd.status_code == 200
+            assert upd.json()["connected"] is True
+            assert upd.json()["uid"] == "777888999"

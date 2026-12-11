@@ -11,7 +11,7 @@ import paho.mqtt.client as mqtt
 from ..config import settings
 from ..database import db_session
 from ..models import AppSetting, PrintJob, Printer, utcnow
-from .bambu_cloud import BambuCloudClient, get_cloud_credentials, get_cloud_mqtt_host
+from .bambu_cloud import BambuCloudClient, extract_uid_from_jwt, get_cloud_credentials, get_cloud_mqtt_host
 from .print_tracker import (
     ActivePrintRuntime,
     finalize_print_job,
@@ -71,13 +71,15 @@ class PrinterMqttWorker:
 
         if connection_mode == "cloud":
             access_token = cloud_creds.get("access_token", "")
-            uid = cloud_creds.get("uid", "")
+            uid = cloud_creds.get("uid", "") or extract_uid_from_jwt(access_token)
             region = cloud_creds.get("region", "global")
             if not access_token or not uid:
                 logger.warning(
-                    "Bambu Cloud credentials missing for cloud printer %s (%s); waiting for login",
+                    "Bambu Cloud credentials incomplete for cloud printer %s (%s): token=%s uid=%s",
                     serial,
                     self.printer_id,
+                    bool(access_token),
+                    bool(uid),
                 )
                 self._set_connected(False)
                 return
