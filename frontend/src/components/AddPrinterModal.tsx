@@ -15,11 +15,16 @@ const MODELS = [
   "Bambu Lab A1",
   "Bambu Lab A1 Mini",
   "Bambu Lab H2D",
+  "Bambu Lab H2S",
+  "Bambu Lab H2C",
+  "Bambu Lab H3C",
+  "Other / Custom",
 ];
 
 export const AddPrinterModal: React.FC<AddPrinterModalProps> = ({ onClose, onCreated }) => {
   const [name, setName] = useState("");
   const [model, setModel] = useState(MODELS[0]);
+  const [customModel, setCustomModel] = useState("");
   const [ipAddress, setIpAddress] = useState("");
   const [serialNumber, setSerialNumber] = useState("");
   const [accessCode, setAccessCode] = useState("");
@@ -30,10 +35,12 @@ export const AddPrinterModal: React.FC<AddPrinterModalProps> = ({ onClose, onCre
     e.preventDefault();
     setSaving(true);
     setError("");
+    const resolvedModel =
+      model === "Other / Custom" ? customModel.trim() || "Bambu Lab Printer" : model;
     try {
       const created = await api.createPrinter({
         name,
-        model,
+        model: resolvedModel,
         ip_address: ipAddress,
         serial_number: serialNumber,
         access_code: accessCode,
@@ -88,6 +95,19 @@ export const AddPrinterModal: React.FC<AddPrinterModalProps> = ({ onClose, onCre
               </select>
             </div>
           </div>
+
+          {model === "Other / Custom" ? (
+            <div>
+              <label className="block text-xs font-medium text-slate-300">Custom Model Name</label>
+              <input
+                required
+                value={customModel}
+                onChange={(e) => setCustomModel(e.target.value)}
+                placeholder="e.g. Bambu Lab H3C Pro"
+                className="mt-1.5 w-full rounded-xl border border-borderSubtle bg-canvas px-3 py-2 text-sm text-slate-100 outline-none focus:border-bambu"
+              />
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
