@@ -1,6 +1,9 @@
 import type {
   AmsSlot,
   AppSettings,
+  BambuCloudDevice,
+  BambuCloudLoginResponse,
+  BambuCloudStatus,
   FilamentDeduction,
   HistoryKpis,
   Printer,
@@ -35,9 +38,10 @@ export const api = {
   createPrinter: (data: {
     name: string;
     model: string;
-    ip_address: string;
+    connection_mode?: "lan" | "cloud";
+    ip_address?: string;
     serial_number: string;
-    access_code: string;
+    access_code?: string;
   }) => request<Printer>("/api/printers", { method: "POST", body: JSON.stringify(data) }),
   deletePrinter: (id: number) => request<void>(`/api/printers/${id}`, { method: "DELETE" }),
   testPrinter: (id: number) =>
@@ -103,6 +107,31 @@ export const api = {
   getSettings: () => request<AppSettings>("/api/settings"),
   updateSettings: (payload: { spoolman_url?: string; swap_policy?: "hold" | "auto_match" }) =>
     request<AppSettings>("/api/settings", { method: "PATCH", body: JSON.stringify(payload) }),
+
+  // Bambu Cloud
+  getBambuCloudStatus: () => request<BambuCloudStatus>("/api/bambu-cloud/status"),
+  bambuCloudLogin: (payload: { email: string; password: string; region: "global" | "cn" }) =>
+    request<BambuCloudLoginResponse>("/api/bambu-cloud/login", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  bambuCloudVerify: (payload: {
+    email: string;
+    code: string;
+    region: "global" | "cn";
+    tfa_key?: string | null;
+  }) =>
+    request<BambuCloudLoginResponse>("/api/bambu-cloud/verify", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  bambuCloudLogout: () => request<BambuCloudStatus>("/api/bambu-cloud/logout", { method: "POST" }),
+  listBambuCloudDevices: () => request<BambuCloudDevice[]>("/api/bambu-cloud/devices"),
+  importBambuCloudDevices: (serialNumbers: string[] = []) =>
+    request<Printer[]>("/api/bambu-cloud/import", {
+      method: "POST",
+      body: JSON.stringify({ serial_numbers: serialNumbers }),
+    }),
 };
 
 export function createWebSocketUrl(): string {

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .database import init_db
-from .routers import history, printers, settings as settings_router, spoolman, swaps
+from .routers import bambu_cloud, history, printers, settings as settings_router, spoolman, swaps
 from .services.bambu_mqtt import mqtt_manager
 from .services.ws_manager import ws_manager
 
@@ -49,6 +49,7 @@ app.add_middleware(
 )
 
 app.include_router(printers.router)
+app.include_router(bambu_cloud.router)
 app.include_router(swaps.router)
 app.include_router(history.router)
 app.include_router(spoolman.router)

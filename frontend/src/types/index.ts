@@ -44,6 +44,7 @@ export interface Printer {
   id: number;
   name: string;
   model: string;
+  connection_mode: "lan" | "cloud";
   ip_address: string;
   serial_number: string;
   enabled: boolean;
@@ -167,4 +168,35 @@ export interface WeightPreview {
   new_diameter: number;
   recalculated_grams: number;
   density_changed: boolean;
+}
+
+export interface BambuCloudStatus {
+  connected: boolean;
+  email: string;
+  uid: string;
+  region: "global" | "cn";
+  mqtt_host: string;
+}
+
+export interface BambuCloudLoginResponse {
+  status:
+    | "success"
+    | "needs_verification_code"
+    | "needs_tfa"
+    | "bad_credentials"
+    | "network_error"
+    | "unknown_error";
+  detail: string;
+  tfa_key?: string | null;
+  account?: BambuCloudStatus | null;
+}
+
+export interface BambuCloudDevice {
+  serial_number: string;
+  name: string;
+  model: string;
+  online: boolean;
+  print_status: string;
+  already_added: boolean;
+  existing_printer_id: number | null;
 }

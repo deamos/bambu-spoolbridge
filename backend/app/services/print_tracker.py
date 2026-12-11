@@ -54,8 +54,14 @@ def start_or_attach_print_job(
     ams_mapping: list[int],
     metadata: Optional[ThreeMFMetadata],
     total_layers: int = 0,
+    metadata_source: Optional[str] = None,
 ) -> tuple[PrintJob, ActivePrintRuntime]:
     """Create a new PrintJob record with planned per-filament rows mapped to current AMS slots."""
+    resolved_source = (
+        metadata_source
+        if metadata_source
+        else ("3MF + MQTT" if (metadata and metadata.filaments) else "MQTT Fallback")
+    )
     job = PrintJob(
         printer_id=printer.id,
         task_id=task_id or "",
@@ -64,7 +70,7 @@ def start_or_attach_print_job(
         progress_percent=0,
         layer_num=0,
         total_layer_num=total_layers,
-        metadata_source="3MF + MQTT" if (metadata and metadata.filaments) else "MQTT Fallback",
+        metadata_source=resolved_source,
         thumbnail_base64=metadata.thumbnail_base64 if metadata else "",
     )
     db.add(job)

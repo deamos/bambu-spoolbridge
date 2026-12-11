@@ -170,7 +170,7 @@ export const App: React.FC = () => {
           {activeTab === "inventory" ? <InventoryPage /> : null}
 
           {activeTab === "settings" ? (
-            <SettingsPage settings={settings} onUpdated={setSettings} />
+            <SettingsPage settings={settings} onUpdated={setSettings} onPrintersChanged={loadAll} />
           ) : null}
         </main>
       </div>

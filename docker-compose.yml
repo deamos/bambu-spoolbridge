@@ -3,30 +3,29 @@ services:
     build: .
     container_name: bambu-spoolbridge
     restart: unless-stopped
+    networks:
+      - web
     ports:
-      - "8080:8080"
+      - 8080
     environment:
       - TZ=America/New_York
       - DATA_DIR=/data
       # Optional: pre-configure your Spoolman URL (or set it in the Web UI under Settings)
-      - SPOOLMAN_URL=http://spoolman:7912
+      #- SPOOLMAN_URL=http://spoolman:7912
       # "hold" (safest: hold unverified swapped slots for confirmation) or "auto_match"
       - DEFAULT_SWAP_POLICY=hold
     volumes:
-      - bambu_spoolbridge_data:/data
-
-  # Uncomment below if you also want to run Spoolman in the same Compose stack:
-  # spoolman:
-  #   image: ghcr.io/donkie/spoolman:latest
-  #   container_name: spoolman
-  #   restart: unless-stopped
-  #   ports:
-  #     - "7912:8000"
-  #   environment:
-  #     - TZ=America/New_York
-  #   volumes:
-  #     - spoolman_data:/home/app/.local/share/spoolman
-
-volumes:
-  bambu_spoolbridge_data:
-  # spoolman_data:
+      - /opt/bambu_spoolbridge:/data
+    labels:
+      traefik.enable: true
+      traefik.http.routers.spoolbridge.rule: Host(`spoolbridge.internal.divby0.net`)
+      traefik.http.middlewares.spoolbridge-redirectscheme.redirectscheme.permanent: true
+      traefik.http.middlewares.spoolbridge-redirectscheme.redirectscheme.scheme: https
+      traefik.http.routers.spoolbridge.middlewares: spoolbridge-redirectscheme
+      traefik.http.routers.spoolbridge-https.rule: Host(`spoolbridge.internal.divby0.net`)
+      traefik.http.routers.spoolbridge-https.entrypoints: https
+      traefik.http.routers.spoolbridge-https.tls.certresolver: le
+      traefik.http.routers.spoolbridge-https.tls: true
+networks:
+  web:
+    external: true

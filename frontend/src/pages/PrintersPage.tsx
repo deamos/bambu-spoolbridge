@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { CheckCircle2, Plus, Sparkles, Trash2, Wifi, WifiOff } from "lucide-react";
+import { CheckCircle2, Cloud, Network, Plus, Sparkles, Trash2, Wifi, WifiOff } from "lucide-react";
 import { api } from "../lib/api";
 import type { Printer } from "../types";
 
@@ -40,7 +40,7 @@ export const PrintersPage: React.FC<PrintersPageProps> = ({
         <div>
           <h1 className="text-xl font-bold text-slate-100">Printers &amp; AMS Units</h1>
           <p className="mt-0.5 text-xs text-slate-400">
-            Manage local LAN MQTT connections. Connected AMS, AMS 2 Pro, AMS HT, and External Spool units are discovered automatically.
+            Manage local LAN and Bambu Cloud MQTT connections. Connected AMS, AMS 2 Pro, AMS HT, and External Spool units are discovered automatically.
           </p>
         </div>
         <div className="flex items-center gap-2.5">
@@ -70,9 +70,31 @@ export const PrintersPage: React.FC<PrintersPageProps> = ({
             <div key={p.id} className="rounded-2xl border border-borderSubtle bg-surface p-5">
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-base font-semibold text-slate-100">{p.name}</h2>
+                  <div className="flex items-center gap-2">
+                    <h2 className="text-base font-semibold text-slate-100">{p.name}</h2>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                        p.connection_mode === "cloud"
+                          ? "bg-sky-500/15 text-sky-300"
+                          : "bg-slate-800 text-slate-300"
+                      }`}
+                    >
+                      {p.connection_mode === "cloud" ? (
+                        <Cloud className="h-3 w-3" />
+                      ) : (
+                        <Network className="h-3 w-3" />
+                      )}
+                      {p.connection_mode === "cloud" ? "Cloud" : "LAN"}
+                    </span>
+                  </div>
                   <p className="mt-0.5 font-mono text-xs text-slate-400">
-                    {p.model} · {p.ip_address} · SN {p.serial_number}
+                    {p.model} ·{" "}
+                    {p.connection_mode === "cloud"
+                      ? p.ip_address
+                        ? `Bambu Cloud + ${p.ip_address}`
+                        : "Bambu Cloud MQTT"
+                      : p.ip_address}{" "}
+                    · SN {p.serial_number}
                   </p>
                 </div>
                 <span

@@ -5,7 +5,7 @@ A modern, self-hosted, Dockerized filament monitor and inventory bridge connecti
 ## Key Features
 
 - **Dynamic Multi-AMS Support (1 to 24+ Spools):** Auto-discovers any combination of connected **AMS**, **AMS Lite**, **AMS 2 Pro** (4-slot), **AMS HT** (1-slot dryer), and **External Spool (`vt_tray`)** units via local MQTT with zero hardcoded 4-slot limits. Switch between **Grouped by AMS** and **Compact Grid** views.
-- **Local-First `.3mf` Weight Parsing:** Connects directly to your printer's local TLS MQTT (`:8883`) and implicit FTPS (`:990`) to parse `Metadata/slice_info.config` (model + purge grams, extruded length, and plate preview thumbnails). Works in both **LAN-Only** and **Cloud** modes.
+- **LAN Mode & Bambu Cloud Support:** Connect via local LAN MQTT (`:8883`) + FTPS (`:990`) **or** sign in to your **Bambu Cloud** account (Global or China, with email verification / 2FA support) to auto-discover bound printers, stream real-time Cloud MQTT telemetry, and fetch cloud print task weights & thumbnails without enabling LAN-Only mode.
 - **4-Layer Spool Swap Protection:**
   1. **Official Bambu RFID (`tray_uuid`) Auto-Link:** Automatically saves `bambu_tray_uuid` into Spoolman extra fields so official rolls are recognized instantly in any AMS slot—and unlinks the old spool if an unknown tag is inserted.
   2. **Non-RFID / Third-Party Swap Detection:** Monitors `tray_exist_bits` physical remove/reinsert transitions, material/color changes, and remaining-weight jumps, surfacing a **Smart Match** modal ranked by material + CIE Lab color similarity.

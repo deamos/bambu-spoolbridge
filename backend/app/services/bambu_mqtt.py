@@ -11,6 +11,7 @@ import paho.mqtt.client as mqtt
 from ..config import settings
 from ..database import db_session
 from ..models import AppSetting, PrintJob, Printer, utcnow
+from .bambu_cloud import BambuCloudClient, get_cloud_credentials, get_cloud_mqtt_host
 from .print_tracker import (
     ActivePrintRuntime,
     finalize_print_job,
@@ -31,7 +32,7 @@ def _get_setting(db, key: str, default: str = "") -> str:
 
 
 class PrinterMqttWorker:
-    """Manages a single Bambu Lab printer's local TLS MQTT connection (:8883)."""
+    """Manages a single Bambu Lab printer's LAN (:8883) or Bambu Cloud MQTT connection."""
 
     def __init__(self, printer_id: int, manager: "BambuMqttManager") -> None:
         self.printer_id = printer_id
@@ -62,21 +63,54 @@ class PrinterMqttWorker:
             printer = db.query(Printer).filter(Printer.id == self.printer_id).first()
             if not printer or not printer.enabled or printer.is_simulated:
                 return
+            connection_mode = (printer.connection_mode or "lan").lower()
             ip_address = printer.ip_address
             serial = printer.serial_number
-            access_code = settings.decrypt_secret(printer.access_code_enc)
+            access_code = settings.decrypt_secret(printer.access_code_enc) if printer.access_code_enc else ""
+            cloud_creds = get_cloud_credentials(db) if connection_mode == "cloud" else {}
 
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"spoolbridge-{serial}")
-        client.username_pw_set("bblp", access_code)
+        if connection_mode == "cloud":
+            access_token = cloud_creds.get("access_token", "")
+            uid = cloud_creds.get("uid", "")
+            region = cloud_creds.get("region", "global")
+            if not access_token or not uid:
+                logger.warning(
+                    "Bambu Cloud credentials missing for cloud printer %s (%s); waiting for login",
+                    serial,
+                    self.printer_id,
+                )
+                self._set_connected(False)
+                return
+            broker_host = get_cloud_mqtt_host(region)
+            mqtt_username = f"u_{uid}"
+            mqtt_password = access_token
+            ssl_ctx = ssl.create_default_context()
+            client_id = f"spoolbridge-cloud-{serial}-{int(time.time()) % 10000}"
+        else:
+            if not ip_address or not access_code:
+                logger.warning("LAN IP or access code missing for LAN printer %s", serial)
+                self._set_connected(False)
+                return
+            broker_host = ip_address
+            mqtt_username = "bblp"
+            mqtt_password = access_code
+            ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ssl_ctx.check_hostname = False
+            ssl_ctx.verify_mode = ssl.CERT_NONE
+            client_id = f"spoolbridge-{serial}"
 
-        ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        ssl_ctx.check_hostname = False
-        ssl_ctx.verify_mode = ssl.CERT_NONE
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+        client.username_pw_set(mqtt_username, mqtt_password)
         client.tls_set_context(ssl_ctx)
 
         def on_connect(c, _userdata, _flags, reason_code, _props=None):
             if reason_code == 0:
-                logger.info("Connected to Bambu MQTT for printer %s (%s)", serial, ip_address)
+                logger.info(
+                    "Connected to Bambu %s MQTT for printer %s (%s)",
+                    connection_mode.upper(),
+                    serial,
+                    broker_host,
+                )
                 c.subscribe(f"device/{serial}/report")
                 # Request full state snapshot immediately
                 c.publish(
@@ -85,7 +119,7 @@ class PrinterMqttWorker:
                 )
                 self._set_connected(True)
             else:
-                logger.warning("MQTT connect failed for %s: %s", serial, reason_code)
+                logger.warning("MQTT connect failed for %s (%s): %s", serial, broker_host, reason_code)
                 self._set_connected(False)
 
         def on_disconnect(_c, _userdata, _flags, _reason_code, _props=None):
@@ -106,10 +140,10 @@ class PrinterMqttWorker:
 
         while not self._stop_event.is_set():
             try:
-                client.connect(ip_address, 8883, keepalive=30)
+                client.connect(broker_host, 8883, keepalive=30)
                 client.loop_forever()
             except Exception as exc:
-                logger.warning("MQTT loop error for printer %s (%s): %s", serial, ip_address, exc)
+                logger.warning("MQTT loop error for printer %s (%s): %s", serial, broker_host, exc)
                 self._set_connected(False)
             if not self._stop_event.is_set():
                 time.sleep(5)
@@ -184,23 +218,63 @@ class PrinterMqttWorker:
                     ams_mapping = print_data.get("ams_mapping") or []
                     if not isinstance(ams_mapping, list):
                         ams_mapping = []
-                    access_code = settings.decrypt_secret(printer.access_code_enc)
+                    access_code = settings.decrypt_secret(printer.access_code_enc) if printer.access_code_enc else ""
+                    cloud_creds = get_cloud_credentials(db)
+                    meta = None
+                    meta_source: Optional[str] = None
 
-                    # Fetch .3mf metadata off the event loop via local FTPS
-                    meta = await asyncio.to_thread(
-                        fetch_3mf_from_printer,
-                        printer.ip_address,
-                        access_code,
-                        str(print_data.get("gcode_file") or filename),
-                    )
+                    if (printer.connection_mode or "lan").lower() == "cloud":
+                        if cloud_creds.get("access_token"):
+                            cloud_client = BambuCloudClient(region=cloud_creds.get("region", "global"))
+                            meta = await cloud_client.get_task_metadata(
+                                access_token=cloud_creds["access_token"],
+                                task_id=task_id,
+                                serial_number=printer.serial_number,
+                                filename=filename,
+                            )
+                            if meta and meta.filaments:
+                                meta_source = "Bambu Cloud + MQTT"
+                        if (not meta or not meta.filaments) and printer.ip_address and access_code:
+                            meta = await asyncio.to_thread(
+                                fetch_3mf_from_printer,
+                                printer.ip_address,
+                                access_code,
+                                str(print_data.get("gcode_file") or filename),
+                            )
+                            if meta and meta.filaments:
+                                meta_source = "3MF + MQTT"
+                    else:
+                        # Fetch .3mf metadata off the event loop via local FTPS
+                        if printer.ip_address and access_code:
+                            meta = await asyncio.to_thread(
+                                fetch_3mf_from_printer,
+                                printer.ip_address,
+                                access_code,
+                                str(print_data.get("gcode_file") or filename),
+                            )
+                            if meta and meta.filaments:
+                                meta_source = "3MF + MQTT"
+                        # Optional Bambu Cloud fallback if FTPS failed and user is signed in
+                        if (not meta or not meta.filaments) and cloud_creds.get("access_token"):
+                            cloud_client = BambuCloudClient(region=cloud_creds.get("region", "global"))
+                            meta = await cloud_client.get_task_metadata(
+                                access_token=cloud_creds["access_token"],
+                                task_id=task_id,
+                                serial_number=printer.serial_number,
+                                filename=filename,
+                            )
+                            if meta and meta.filaments:
+                                meta_source = "Bambu Cloud + MQTT"
+
                     active_job, self._active_runtime = start_or_attach_print_job(
                         db=db,
                         printer=printer,
-                        filename=filename,
+                        filename=(meta.filename if meta and meta.filename else filename),
                         task_id=task_id,
                         ams_mapping=[int(x) for x in ams_mapping if isinstance(x, (int, str)) and str(x).lstrip("-").isdigit()],
                         metadata=meta,
                         total_layers=int(print_data.get("total_layer_num") or 0),
+                        metadata_source=meta_source,
                     )
 
                 if active_job:
@@ -286,6 +360,22 @@ class BambuMqttManager:
     def stop_all(self) -> None:
         for pid in list(self._workers.keys()):
             self.stop_printer(pid)
+
+    def restart_cloud_printers(self) -> None:
+        """Restart all enabled cloud-mode printers after Bambu Cloud login or logout."""
+        with db_session() as db:
+            printers = (
+                db.query(Printer)
+                .filter(
+                    Printer.enabled.is_(True),
+                    Printer.is_simulated.is_(False),
+                    Printer.connection_mode == "cloud",
+                )
+                .all()
+            )
+            ids = [p.id for p in printers]
+        for pid in ids:
+            self.start_printer(pid)
 
 
 mqtt_manager = BambuMqttManager()

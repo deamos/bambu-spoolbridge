@@ -34,9 +34,10 @@ class Printer(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     model: Mapped[str] = mapped_column(String(80), default="Bambu Lab Printer")
-    ip_address: Mapped[str] = mapped_column(String(64), nullable=False)
+    connection_mode: Mapped[str] = mapped_column(String(16), default="lan")  # lan | cloud
+    ip_address: Mapped[str] = mapped_column(String(64), default="")
     serial_number: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
-    access_code_enc: Mapped[str] = mapped_column(Text, nullable=False)
+    access_code_enc: Mapped[str] = mapped_column(Text, default="")
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     is_simulated: Mapped[bool] = mapped_column(Boolean, default=False)
 

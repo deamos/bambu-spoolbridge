@@ -1,22 +1,33 @@
 from datetime import datetime
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class PrinterCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     model: str = Field(default="Bambu Lab X1-Carbon", max_length=80)
-    ip_address: str = Field(..., min_length=3, max_length=64)
+    connection_mode: str = Field(default="lan", pattern="^(lan|cloud)$")
+    ip_address: str = Field(default="", max_length=64)
     serial_number: str = Field(..., min_length=4, max_length=64)
-    access_code: str = Field(..., min_length=4, max_length=64)
+    access_code: str = Field(default="", max_length=64)
     enabled: bool = True
     is_simulated: bool = False
+
+    @model_validator(mode="after")
+    def validate_mode_fields(self) -> "PrinterCreate":
+        if self.connection_mode == "lan" and not self.is_simulated:
+            if len(self.ip_address.strip()) < 3:
+                raise ValueError("LAN IP address is required for LAN mode printers")
+            if len(self.access_code.strip()) < 4:
+                raise ValueError("LAN access code is required for LAN mode printers")
+        return self
 
 
 class PrinterUpdate(BaseModel):
     name: Optional[str] = None
     model: Optional[str] = None
+    connection_mode: Optional[str] = Field(default=None, pattern="^(lan|cloud)$")
     ip_address: Optional[str] = None
     access_code: Optional[str] = None
     enabled: Optional[bool] = None
@@ -74,6 +85,7 @@ class PrinterOut(BaseModel):
     id: int
     name: str
     model: str
+    connection_mode: str = "lan"
     ip_address: str
     serial_number: str
     enabled: bool
@@ -235,3 +247,45 @@ class CreateSpoolRequest(BaseModel):
 class SimulatedTelemetryRequest(BaseModel):
     event: str = Field(..., description="swap_slot | auto_refill | start_print | finish_print | cancel_print")
     payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class BambuCloudStatusOut(BaseModel):
+    connected: bool
+    email: str = ""
+    uid: str = ""
+    region: str = "global"
+    mqtt_host: str = "us.mqtt.bambulab.com"
+
+
+class BambuCloudLoginRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=200)
+    password: str = Field(..., min_length=1, max_length=200)
+    region: str = Field(default="global", pattern="^(global|cn)$")
+
+
+class BambuCloudVerifyRequest(BaseModel):
+    email: str = Field(..., min_length=3, max_length=200)
+    code: str = Field(..., min_length=4, max_length=32)
+    region: str = Field(default="global", pattern="^(global|cn)$")
+    tfa_key: Optional[str] = None
+
+
+class BambuCloudLoginResponse(BaseModel):
+    status: str  # success | needs_verification_code | needs_tfa | bad_credentials | network_error | unknown_error
+    detail: str = ""
+    tfa_key: Optional[str] = None
+    account: Optional[BambuCloudStatusOut] = None
+
+
+class BambuCloudDeviceOut(BaseModel):
+    serial_number: str
+    name: str
+    model: str
+    online: bool = False
+    print_status: str = "IDLE"
+    already_added: bool = False
+    existing_printer_id: Optional[int] = None
+
+
+class BambuCloudImportRequest(BaseModel):
+    serial_numbers: list[str] = Field(default_factory=list)

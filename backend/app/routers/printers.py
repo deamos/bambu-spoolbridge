@@ -9,6 +9,7 @@ from ..config import settings
 from ..database import get_db
 from ..models import AmsSlot, AmsUnit, Printer, SwapEvent, utcnow
 from ..schemas import AmsSlotOut, PrinterCreate, PrinterOut, PrinterUpdate, SlotAssignRequest
+from ..services.bambu_cloud import get_cloud_credentials, get_cloud_mqtt_host
 from ..services.bambu_mqtt import mqtt_manager
 from ..services.spoolman import format_spool_display_name
 from ..services.swap_engine import sync_printer_ams_telemetry
@@ -49,9 +50,10 @@ async def create_printer(payload: PrinterCreate, db: Session = Depends(get_db)):
     printer = Printer(
         name=payload.name.strip(),
         model=payload.model.strip(),
+        connection_mode=payload.connection_mode,
         ip_address=payload.ip_address.strip(),
         serial_number=payload.serial_number.strip(),
-        access_code_enc=settings.encrypt_secret(payload.access_code.strip()),
+        access_code_enc=settings.encrypt_secret(payload.access_code.strip()) if payload.access_code.strip() else "",
         enabled=payload.enabled,
         is_simulated=payload.is_simulated,
     )
@@ -73,6 +75,8 @@ async def update_printer(printer_id: int, payload: PrinterUpdate, db: Session = 
         printer.name = payload.name.strip()
     if payload.model is not None:
         printer.model = payload.model.strip()
+    if payload.connection_mode is not None:
+        printer.connection_mode = payload.connection_mode
     if payload.ip_address is not None:
         printer.ip_address = payload.ip_address.strip()
     if payload.access_code is not None and payload.access_code.strip():
@@ -106,6 +110,27 @@ def test_printer_connection(printer_id: int, db: Session = Depends(get_db)):
     printer = _load_printer(db, printer_id)
     if printer.is_simulated:
         return {"reachable": True, "mqtt_tls_ok": True, "detail": "Simulated demo printer online"}
+
+    if (printer.connection_mode or "lan").lower() == "cloud":
+        creds = get_cloud_credentials(db)
+        if not creds["access_token"] or not creds["uid"]:
+            return {
+                "reachable": False,
+                "mqtt_tls_ok": False,
+                "detail": "Bambu Cloud account not signed in. Sign in under Settings → Bambu Cloud.",
+            }
+        broker_host = get_cloud_mqtt_host(creds["region"])
+        try:
+            ctx = ssl.create_default_context()
+            with socket.create_connection((broker_host, 8883), timeout=5.0) as sock:
+                with ctx.wrap_socket(sock, server_hostname=broker_host):
+                    return {
+                        "reachable": True,
+                        "mqtt_tls_ok": True,
+                        "detail": f"Bambu Cloud TLS MQTT reachable on {broker_host}:8883 (u_{creds['uid']})",
+                    }
+        except Exception as exc:
+            return {"reachable": False, "mqtt_tls_ok": False, "detail": str(exc)}
 
     try:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)

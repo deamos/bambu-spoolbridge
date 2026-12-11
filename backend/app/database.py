@@ -1,7 +1,7 @@
 from contextlib import contextmanager
 from typing import Generator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import settings
@@ -34,6 +34,20 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, futu
 def init_db() -> None:
     from . import models  # noqa: F401
     Base.metadata.create_all(bind=engine)
+    _run_sqlite_migrations()
+
+
+def _run_sqlite_migrations() -> None:
+    """Apply idempotent additive column migrations for existing SQLite databases."""
+    with engine.begin() as conn:
+        cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(printers)")).fetchall()
+        }
+        if cols and "connection_mode" not in cols:
+            conn.execute(
+                text("ALTER TABLE printers ADD COLUMN connection_mode VARCHAR(16) NOT NULL DEFAULT 'lan'")
+            )
 
 
 def get_db() -> Generator[Session, None, None]:
