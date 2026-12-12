@@ -308,7 +308,8 @@ async def finalize_print_job(
         db.flush()
 
     # 2. Execute Spoolman deductions for each filament row
-    for ded in job.deductions:
+    overflow_deductions: list[FilamentDeduction] = []
+    for ded in list(job.deductions):
         if not ded.is_auto_refill_part and not (runtime and any(t.from_global_tray_id == ded.global_tray_id for t in runtime.refill_transitions)):
             ded.deducted_grams = round(ded.planned_grams * completion_fraction, 3)
             ded.deducted_mm = round(ded.planned_mm * completion_fraction, 2)
@@ -346,6 +347,7 @@ async def finalize_print_job(
 
         # Capture accurate spool density/diameter snapshot
         spool_meta = spools_by_id.get(target_spool_id)
+        available_g: Optional[float] = None
         if spool_meta:
             fil = spool_meta.get("filament") or {}
             ded.spool_name_snapshot = format_spool_display_name(spool_meta)
@@ -354,14 +356,70 @@ async def finalize_print_job(
             ded.density_snapshot = float(fil.get("density") or 1.24)
             ded.diameter_snapshot = float(fil.get("diameter") or 1.75)
 
+            init_g = float(spool_meta.get("initial_weight") or fil.get("weight") or 0.0)
+            if spool_meta.get("remaining_weight") is not None:
+                available_g = max(0.0, float(spool_meta["remaining_weight"]))
+            elif init_g > 0:
+                available_g = max(0.0, init_g - float(spool_meta.get("used_weight") or 0.0))
+
+        # Overflow guardrail: if usage exceeds the spool's remaining weight in Spoolman,
+        # deduct what's left on the current spool and hold the excess for user spool selection.
+        if spoolman_client.configured and available_g is not None and ded.deducted_grams > available_g + 0.05:
+            if available_g <= 0.05:
+                ded.spoolman_spool_id = None
+                ded.status = "pending_confirmation"
+                ded.error_message = (
+                    f"Spool #{target_spool_id} has 0g remaining; select a spool for {ded.deducted_grams:.1f}g excess"
+                )
+                continue
+
+            total_g = ded.deducted_grams
+            total_mm = ded.deducted_mm
+            primary_g = round(available_g, 3)
+            excess_g = round(max(0.0, total_g - primary_g), 3)
+            ratio = primary_g / total_g if total_g > 0 else 1.0
+            primary_mm = round(total_mm * ratio, 2)
+            excess_mm = round(max(0.0, total_mm - primary_mm), 2)
+
+            ded.planned_grams = primary_g
+            ded.planned_mm = primary_mm
+            ded.deducted_grams = primary_g
+            ded.deducted_mm = primary_mm
+
+            overflow_row = FilamentDeduction(
+                print_job_id=job.id,
+                slot_label=ded.slot_label,
+                global_tray_id=ded.global_tray_id,
+                virtual_filament_id=ded.virtual_filament_id,
+                spoolman_spool_id=None,
+                spool_name_snapshot=f"Overflow from #{target_spool_id} ({ded.material_snapshot})",
+                color_hex_snapshot=ded.color_hex_snapshot,
+                material_snapshot=ded.material_snapshot,
+                density_snapshot=ded.density_snapshot,
+                diameter_snapshot=ded.diameter_snapshot,
+                planned_grams=excess_g,
+                planned_mm=excess_mm,
+                deducted_grams=excess_g,
+                deducted_mm=excess_mm,
+                status="pending_confirmation",
+                is_auto_refill_part=True,
+                error_message=(
+                    f"Spool #{target_spool_id} ran out ({primary_g:.1f}g remaining); "
+                    f"select spool for {excess_g:.1f}g excess"
+                ),
+            )
+            overflow_deductions.append(overflow_row)
+
         if spoolman_client.configured:
             try:
                 updated_spool = await spoolman_client.use_weight(target_spool_id, ded.deducted_grams)
                 ded.status = "synced"
                 ded.error_message = ""
-                if slot and slot.spoolman_spool_id == target_spool_id:
-                    rem = updated_spool.get("remaining_weight")
-                    if rem is not None:
+                rem = updated_spool.get("remaining_weight")
+                if rem is not None:
+                    if spool_meta is not None:
+                        spool_meta["remaining_weight"] = float(rem)
+                    if slot and slot.spoolman_spool_id == target_spool_id:
                         slot.spoolman_remaining_g = round(float(rem), 1)
             except Exception as exc:
                 logger.error("Failed to deduct %.2fg from Spoolman #%s: %s", ded.deducted_grams, target_spool_id, exc)
@@ -370,6 +428,10 @@ async def finalize_print_job(
         else:
             ded.status = "pending_confirmation"
             ded.error_message = "Spoolman URL not configured"
+
+    if overflow_deductions:
+        for row in overflow_deductions:
+            job.deductions.append(row)
 
     db.flush()
     return job

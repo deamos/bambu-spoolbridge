@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowRight, Calculator, RefreshCw, X } from "lucide-react";
+import { AlertTriangle, ArrowRight, Calculator, RefreshCw, X } from "lucide-react";
 import { api } from "../lib/api";
 import { formatUnitAndSlot, resolveDeductionSlotLabel } from "../lib/slotFormat";
 import type { FilamentDeduction, Printer, SpoolmanSpool, WeightPreview } from "../types";
@@ -23,6 +23,8 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
 }) => {
   const [spools, setSpools] = useState<SpoolmanSpool[]>([]);
   const [selectedSpoolId, setSelectedSpoolId] = useState<number>(deduction.spoolman_spool_id || 0);
+  const [splitOverflow, setSplitOverflow] = useState(true);
+  const [overflowSpoolId, setOverflowSpoolId] = useState<number>(0);
   const [preview, setPreview] = useState<WeightPreview | null>(null);
   const [useDensityRecalc, setUseDensityRecalc] = useState(true);
   const [manualOverride, setManualOverride] = useState("");
@@ -137,6 +139,62 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
     return deduction.deducted_grams;
   })();
 
+  const selectedSpool = useMemo(
+    () => spools.find((s) => s.id === selectedSpoolId) || null,
+    [spools, selectedSpoolId]
+  );
+
+  // Available remaining grams on selectedSpool (adding back prior deduction if editing same synced spool)
+  const selectedAvailableGrams = useMemo(() => {
+    if (!selectedSpool) return null;
+    const base = Math.max(0, selectedSpool.remaining_weight);
+    const sameSynced =
+      deduction.spoolman_spool_id === selectedSpool.id &&
+      (deduction.status === "synced" || deduction.status === "adjusted");
+    return sameSynced ? base + deduction.deducted_grams : base;
+  }, [selectedSpool, deduction.spoolman_spool_id, deduction.status, deduction.deducted_grams]);
+
+  const overflowExcessGrams = useMemo(() => {
+    if (selectedAvailableGrams === null) return 0;
+    const diff = effectiveGrams - selectedAvailableGrams;
+    return diff > 0.05 ? Number(diff.toFixed(2)) : 0;
+  }, [effectiveGrams, selectedAvailableGrams]);
+
+  const overflowCandidates = useMemo(
+    () =>
+      spools
+        .filter((s) => s.id !== selectedSpoolId)
+        .sort((a, b) => {
+          // Prefer spools with enough remaining weight, then mapped spools
+          const aEnough = a.remaining_weight >= overflowExcessGrams ? 1 : 0;
+          const bEnough = b.remaining_weight >= overflowExcessGrams ? 1 : 0;
+          if (aEnough !== bEnough) return bEnough - aEnough;
+          const aMapped = spoolLocations.has(a.id) ? 1 : 0;
+          const bMapped = spoolLocations.has(b.id) ? 1 : 0;
+          if (aMapped !== bMapped) return bMapped - aMapped;
+          return b.remaining_weight - a.remaining_weight;
+        }),
+    [spools, selectedSpoolId, overflowExcessGrams, spoolLocations]
+  );
+
+  useEffect(() => {
+    if (overflowExcessGrams > 0 && overflowCandidates.length > 0) {
+      if (!overflowSpoolId || overflowSpoolId === selectedSpoolId) {
+        setOverflowSpoolId(overflowCandidates[0].id);
+      }
+    }
+  }, [overflowExcessGrams, overflowCandidates, overflowSpoolId, selectedSpoolId]);
+
+  const willSplitOverflow =
+    overflowExcessGrams > 0 &&
+    splitOverflow &&
+    overflowSpoolId > 0 &&
+    overflowSpoolId !== selectedSpoolId;
+
+  const primaryChargeGrams = willSplitOverflow
+    ? Number(Math.max(0, selectedAvailableGrams ?? 0).toFixed(2))
+    : effectiveGrams;
+
   const handleSubmit = async () => {
     if (!selectedSpoolId) return;
     setSaving(true);
@@ -148,6 +206,7 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
           : null;
       await api.reassignDeduction(deduction.id, {
         new_spoolman_spool_id: selectedSpoolId,
+        overflow_spoolman_spool_id: willSplitOverflow ? overflowSpoolId : null,
         override_grams: parsedOverride,
         use_density_recalculation: useDensityRecalc,
         also_update_live_slot: alsoUpdateLiveSlot,
@@ -181,7 +240,14 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
           </button>
         </div>
 
-        <div className="space-y-4 p-6">
+        <div className="max-h-[75vh] space-y-4 overflow-y-auto p-6">
+          {deduction.error_message ? (
+            <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <span>{deduction.error_message}</span>
+            </div>
+          ) : null}
+
           {/* Current Deduction Summary */}
           <div className="rounded-xl border border-borderSubtle bg-canvas/70 p-3.5 text-xs">
             <p className="font-semibold uppercase tracking-wider text-slate-500">Current Record</p>
@@ -243,6 +309,51 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
               ) : null}
             </select>
           </div>
+
+          {/* Overflow Prompt when selected spool doesn't have enough remaining weight */}
+          {overflowExcessGrams > 0 && selectedSpool ? (
+            <div className="space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/[0.07] p-3.5 text-xs">
+              <div className="flex items-center gap-2 font-semibold text-amber-300">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                Usage Exceeds Spool #{selectedSpool.id} Remaining ({(selectedAvailableGrams ?? 0).toFixed(1)}g left)
+              </div>
+              <p className="text-slate-300">
+                This deduction ({effectiveGrams.toFixed(2)}g) overflows Spool #{selectedSpool.id} by{" "}
+                <strong className="font-mono text-amber-200">{overflowExcessGrams.toFixed(2)}g</strong>.
+              </p>
+              {overflowCandidates.length > 0 ? (
+                <>
+                  <label className="flex cursor-pointer items-center gap-2 text-slate-200">
+                    <input
+                      type="checkbox"
+                      checked={splitOverflow}
+                      onChange={(e) => setSplitOverflow(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-bambu"
+                    />
+                    Split {overflowExcessGrams.toFixed(2)}g excess onto another spool
+                  </label>
+                  {splitOverflow ? (
+                    <div>
+                      <label className="block text-[11px] font-medium text-amber-200">
+                        Spool for Excess ({overflowExcessGrams.toFixed(2)}g)
+                      </label>
+                      <select
+                        value={overflowSpoolId}
+                        onChange={(e) => setOverflowSpoolId(Number(e.target.value))}
+                        className="mt-1 w-full rounded-xl border border-amber-500/40 bg-canvas px-3 py-2 text-xs text-slate-100 outline-none focus:border-bambu"
+                      >
+                        {overflowCandidates.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {formatSpoolOption(s, true)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+          ) : null}
 
           {/* Density-Aware Recalculation Preview */}
           {preview?.density_changed ? (
@@ -320,7 +431,9 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
             </span>
             <ArrowRight className="h-3.5 w-3.5 text-slate-500" />
             <span className="font-mono font-semibold text-emerald-300">
-              Deduct -{effectiveGrams.toFixed(2)}g from #{selectedSpoolId || "?"}
+              {willSplitOverflow
+                ? `Deduct -${primaryChargeGrams.toFixed(2)}g from #${selectedSpoolId} + -${overflowExcessGrams.toFixed(2)}g from #${overflowSpoolId}`
+                : `Deduct -${effectiveGrams.toFixed(2)}g from #${selectedSpoolId || "?"}`}
             </span>
           </div>
 

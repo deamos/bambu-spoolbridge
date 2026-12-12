@@ -48,10 +48,35 @@ async def reassign_or_adjust_deduction(
     else:
         new_grams = round(old_grams, 3)
 
+    # Optional overflow split: if the user selected a second spool for excess weight
+    overflow_spool_id = req.overflow_spoolman_spool_id
+    overflow_grams = 0.0
+    overflow_mm = 0.0
+    overflow_spool: Optional[dict] = None
+    primary_grams = new_grams
+
+    if overflow_spool_id is not None and overflow_spool_id != new_spool_id and new_grams > 0:
+        init_g = float(new_spool.get("initial_weight") or new_fil.get("weight") or 0.0)
+        if new_spool.get("remaining_weight") is not None:
+            avail_g = max(0.0, float(new_spool["remaining_weight"]))
+        elif init_g > 0:
+            avail_g = max(0.0, init_g - float(new_spool.get("used_weight") or 0.0))
+        else:
+            avail_g = new_grams
+        if was_synced and old_spool_id == new_spool_id:
+            avail_g = round(avail_g + old_grams, 3)
+
+        if new_grams > avail_g + 0.05:
+            overflow_spool = await spoolman_client.get_spool(overflow_spool_id)
+            primary_grams = round(avail_g, 3)
+            overflow_grams = round(max(0.0, new_grams - primary_grams), 3)
+            ratio = primary_grams / new_grams if new_grams > 0 else 1.0
+            overflow_mm = round(max(0.0, deduction.deducted_mm * (1.0 - ratio)), 2)
+
     # Execute Spoolman reconciliation with rollback protection
     if was_synced and old_spool_id == new_spool_id:
         # Same-spool weight adjustment
-        delta = round(new_grams - old_grams, 3)
+        delta = round(primary_grams - old_grams, 3)
         if delta > 0:
             await spoolman_client.use_weight(new_spool_id, delta)
         elif delta < 0:
@@ -63,8 +88,8 @@ async def reassign_or_adjust_deduction(
             refunded = True
 
         try:
-            if new_grams > 0:
-                await spoolman_client.use_weight(new_spool_id, new_grams)
+            if primary_grams > 0:
+                await spoolman_client.use_weight(new_spool_id, primary_grams)
         except Exception as exc:
             # Roll back the refund on old_spool_id so Spoolman never ends up out of sync
             if refunded and old_spool_id is not None:
@@ -78,6 +103,24 @@ async def reassign_or_adjust_deduction(
                     )
             raise SpoolmanError(f"Failed to charge Spoolman #{new_spool_id}: {exc}") from exc
 
+    # Charge overflow spool if splitting excess
+    if overflow_grams > 0 and overflow_spool_id is not None and overflow_spool is not None:
+        try:
+            await spoolman_client.use_weight(overflow_spool_id, overflow_grams)
+        except Exception as exc:
+            # Roll back primary charge if overflow charge fails
+            if primary_grams > 0:
+                try:
+                    await spoolman_client.refund_weight(new_spool_id, primary_grams)
+                except Exception:
+                    pass
+            if was_synced and old_spool_id is not None and old_spool_id != new_spool_id:
+                try:
+                    await spoolman_client.use_weight(old_spool_id, old_grams)
+                except Exception:
+                    pass
+            raise SpoolmanError(f"Failed to charge overflow Spoolman #{overflow_spool_id}: {exc}") from exc
+
     # Update deduction snapshot
     deduction.spoolman_spool_id = new_spool_id
     deduction.spool_name_snapshot = format_spool_display_name(new_spool)
@@ -85,9 +128,36 @@ async def reassign_or_adjust_deduction(
     deduction.material_snapshot = new_fil.get("material") or deduction.material_snapshot
     deduction.density_snapshot = new_density
     deduction.diameter_snapshot = new_diameter
-    deduction.deducted_grams = new_grams
+    deduction.deducted_grams = primary_grams
+    if overflow_grams > 0:
+        deduction.planned_grams = primary_grams
+        deduction.deducted_mm = round(max(0.0, deduction.deducted_mm - overflow_mm), 2)
     deduction.status = "adjusted" if was_synced else "synced"
     deduction.error_message = ""
+
+    # Create split row for the overflow spool when excess was split
+    if overflow_grams > 0 and overflow_spool_id is not None and overflow_spool is not None and deduction.print_job:
+        ov_fil = overflow_spool.get("filament") or {}
+        overflow_ded = FilamentDeduction(
+            print_job_id=deduction.print_job_id,
+            slot_label=deduction.slot_label,
+            global_tray_id=deduction.global_tray_id,
+            virtual_filament_id=deduction.virtual_filament_id,
+            spoolman_spool_id=overflow_spool_id,
+            spool_name_snapshot=format_spool_display_name(overflow_spool),
+            color_hex_snapshot=normalize_hex_color(ov_fil.get("color_hex")),
+            material_snapshot=ov_fil.get("material") or deduction.material_snapshot,
+            density_snapshot=float(ov_fil.get("density") or 1.24),
+            diameter_snapshot=float(ov_fil.get("diameter") or 1.75),
+            planned_grams=overflow_grams,
+            planned_mm=overflow_mm,
+            deducted_grams=overflow_grams,
+            deducted_mm=overflow_mm,
+            status="synced",
+            is_auto_refill_part=True,
+            error_message="",
+        )
+        deduction.print_job.deductions.append(overflow_ded)
 
     # If the deduction had a generic "Tray N" fallback label, resolve it from the printer's mapped slot
     if deduction.slot_label.startswith("Tray ") and deduction.print_job:
@@ -109,14 +179,19 @@ async def reassign_or_adjust_deduction(
         old_spool_id=old_spool_id,
         new_spool_id=new_spool_id,
         old_grams=old_grams,
-        new_grams=new_grams,
+        new_grams=primary_grams,
         recalculated_by_density=recalculated_by_density,
         updated_live_slot=req.also_update_live_slot,
-        note=req.note or "",
+        note=(
+            f"{req.note} (split {overflow_grams:.2f}g excess to #{overflow_spool_id})".strip()
+            if overflow_grams > 0 and overflow_spool_id is not None
+            else (req.note or "")
+        ),
     )
     db.add(adjustment)
 
-    # Optionally sync live AMS slot so future prints use the corrected spool
+    # Optionally sync live AMS slot so future prints use the corrected (or new overflow) spool
+    live_target_spool_id = overflow_spool_id if (overflow_grams > 0 and overflow_spool_id is not None) else new_spool_id
     if req.also_update_live_slot:
         job = deduction.print_job
         slot: Optional[AmsSlot] = (
@@ -128,7 +203,7 @@ async def reassign_or_adjust_deduction(
             .first()
         )
         if slot:
-            refreshed = await spoolman_client.get_spool(new_spool_id)
+            refreshed = await spoolman_client.get_spool(live_target_spool_id)
             ref_fil = refreshed.get("filament") or {}
             init_g = float(refreshed.get("initial_weight") or ref_fil.get("weight") or 1000.0)
             rem_g = float(
@@ -136,7 +211,7 @@ async def reassign_or_adjust_deduction(
                 if refreshed.get("remaining_weight") is not None
                 else max(0.0, init_g - float(refreshed.get("used_weight") or 0.0))
             )
-            slot.spoolman_spool_id = new_spool_id
+            slot.spoolman_spool_id = live_target_spool_id
             slot.spoolman_spool_name = format_spool_display_name(refreshed)
             slot.spoolman_remaining_g = round(rem_g, 1)
             slot.spoolman_initial_g = round(init_g, 1)

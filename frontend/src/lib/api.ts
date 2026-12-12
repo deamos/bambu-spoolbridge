@@ -84,6 +84,7 @@ export const api = {
     deductionId: number,
     payload: {
       new_spoolman_spool_id: number;
+      overflow_spoolman_spool_id?: number | null;
       override_grams?: number | null;
       use_density_recalculation: boolean;
       also_update_live_slot: boolean;

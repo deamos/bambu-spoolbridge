@@ -214,3 +214,77 @@ def test_reassignment_rolls_back_refund_if_charging_new_spool_fails():
 
     # Spool #8 must remain at 230.0g used because the refund was rolled back!
     assert spools[8]["used_weight"] == 230.0
+
+
+def test_overflow_on_finalize_deducts_remaining_and_holds_excess_for_prompt():
+    db, printer = _setup_printer_and_slots()
+    spools = {
+        8: {"id": 8, "initial_weight": 1000.0, "used_weight": 985.0, "remaining_weight": 15.0, "filament": {"name": "PLA Black", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+        19: {"id": 19, "initial_weight": 1000.0, "used_weight": 0.0, "remaining_weight": 1000.0, "filament": {"name": "PLA Black Backup", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+    }
+    client = FakeSpoolmanClient(spools)
+
+    meta = ThreeMFMetadata(
+        filename="BigPrint.3mf",
+        filaments=[SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#111111", used_grams=40.0, used_mm=13400.0)],
+    )
+    job, runtime = start_or_attach_print_job(db, printer, "BigPrint.3mf", "T4", [0], meta, total_layers=100)
+    asyncio.run(finalize_print_job(db, job, runtime, "completed", client, list(spools.values())))
+    db.commit()
+
+    # 15g deducted from Spool #8 (now 0g remaining), 25g held in pending_confirmation for user to pick excess spool
+    assert len(job.deductions) == 2
+    assert job.deductions[0].spoolman_spool_id == 8
+    assert job.deductions[0].deducted_grams == 15.0
+    assert job.deductions[0].status == "synced"
+    assert spools[8]["remaining_weight"] == 0.0
+
+    overflow_ded = job.deductions[1]
+    assert overflow_ded.spoolman_spool_id is None
+    assert overflow_ded.deducted_grams == 25.0
+    assert overflow_ded.status == "pending_confirmation"
+    assert overflow_ded.is_auto_refill_part is True
+    assert "25.0g excess" in overflow_ded.error_message
+
+
+def test_manual_reassignment_splits_excess_onto_overflow_spool():
+    db, printer = _setup_printer_and_slots()
+    spools = {
+        8: {"id": 8, "initial_weight": 1000.0, "used_weight": 990.0, "remaining_weight": 10.0, "filament": {"name": "PLA Black", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+        19: {"id": 19, "initial_weight": 1000.0, "used_weight": 0.0, "remaining_weight": 1000.0, "filament": {"name": "PLA Black Backup", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+    }
+    client = FakeSpoolmanClient(spools)
+
+    # Start with a pending 35g deduction
+    meta = ThreeMFMetadata(
+        filename="SplitTest.3mf",
+        filaments=[SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#111111", used_grams=35.0, used_mm=11700.0)],
+    )
+    job, _ = start_or_attach_print_job(db, printer, "SplitTest.3mf", "T5", [0], meta, total_layers=50)
+    ded = job.deductions[0]
+    ded.spoolman_spool_id = None
+    ded.deducted_grams = 35.0
+    ded.deducted_mm = 11700.0
+    ded.status = "pending_confirmation"
+    db.commit()
+
+    req = ReassignDeductionRequest(
+        new_spoolman_spool_id=8,
+        overflow_spoolman_spool_id=19,
+        also_update_live_slot=True,
+        note="Finished roll #8 and continued on #19",
+    )
+    asyncio.run(reassign_or_adjust_deduction(db, ded, req, client))
+    db.commit()
+
+    assert len(job.deductions) == 2
+    assert job.deductions[0].spoolman_spool_id == 8
+    assert job.deductions[0].deducted_grams == 10.0
+    assert job.deductions[1].spoolman_spool_id == 19
+    assert job.deductions[1].deducted_grams == 25.0
+    assert spools[8]["remaining_weight"] == 0.0
+    assert spools[19]["remaining_weight"] == 975.0
+
+    # Live AMS slot updated to the new overflow spool #19
+    slot_a1 = db.query(AmsSlot).filter(AmsSlot.slot_label == "A1").first()
+    assert slot_a1.spoolman_spool_id == 19

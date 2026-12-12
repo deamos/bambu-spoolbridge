@@ -200,6 +200,7 @@ class PrintJobOut(BaseModel):
 
 class ReassignDeductionRequest(BaseModel):
     new_spoolman_spool_id: int
+    overflow_spoolman_spool_id: Optional[int] = None
     override_grams: Optional[float] = Field(default=None, ge=0.0)
     use_density_recalculation: bool = True
     also_update_live_slot: bool = False

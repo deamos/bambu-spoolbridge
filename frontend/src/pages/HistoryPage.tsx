@@ -183,7 +183,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
           <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
           <span>
             <strong>{kpis.pending_confirmations}</strong> filament deduction(s) are held in{" "}
-            <strong>Pending Confirmation</strong> because an AMS slot had an unverified swap. Click any yellow chip below to assign the right spool and sync Spoolman.
+            <strong>Pending Confirmation</strong> due to an unverified spool swap or spool remaining overflow. Click any yellow chip below to select the spool for the excess and sync Spoolman.
           </span>
         </div>
       ) : null}
@@ -251,7 +251,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                               onClick={() =>
                                 setEditing({ deduction: d, filename: job.filename, printerId: job.printer_id })
                               }
-                              title="Click to reassign spool or adjust weight"
+                              title={d.error_message || "Click to reassign spool or adjust weight"}
                               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-xs transition ${
                                 d.status === "pending_confirmation"
                                   ? "border-amber-500/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
