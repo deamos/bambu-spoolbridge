@@ -127,8 +127,11 @@ export const ActivePrintCard: React.FC<ActivePrintCardProps> = ({ printer, activ
                         {d.spoolman_spool_id ? `Spoolman #${d.spoolman_spool_id}` : "Unmapped"}
                       </span>
                     </div>
-                    <span className="font-mono font-medium text-slate-200 tabular-nums">
+                    <span className="shrink-0 font-mono font-medium text-slate-200 tabular-nums">
                       -{d.deducted_grams.toFixed(1)}g
+                      {d.planned_grams > 0 ? (
+                        <span className="text-slate-500"> / {d.planned_grams.toFixed(1)}g</span>
+                      ) : null}
                     </span>
                   </div>
                 ))

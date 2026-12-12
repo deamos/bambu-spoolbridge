@@ -39,11 +39,27 @@ def calculate_weight_from_length_mm(length_mm: float, density: float, diameter: 
 
 
 def _find_slot_by_global_tray(db: Session, printer_id: int, global_tray_id: int) -> Optional[AmsSlot]:
-    return (
+    slot = (
         db.query(AmsSlot)
         .filter(AmsSlot.printer_id == printer_id, AmsSlot.global_tray_id == global_tray_id)
         .first()
     )
+    if slot is not None:
+        return slot
+    # Fallback for printers whose AMS unit uses a non-zero ams_id (e.g., H3C AMS 3H uses ams_id=32)
+    # when cloud amsDetailMapping / ams_mapping reports 0-based tray indices (0..8).
+    if 0 <= global_tray_id < 16:
+        return (
+            db.query(AmsSlot)
+            .filter(
+                AmsSlot.printer_id == printer_id,
+                AmsSlot.tray_id == global_tray_id,
+                AmsSlot.ams_id < 254,
+            )
+            .order_by(AmsSlot.ams_id.asc())
+            .first()
+        )
+    return None
 
 
 def format_ams_slot_label(slot: Optional[AmsSlot], global_tray_id: int) -> str:
