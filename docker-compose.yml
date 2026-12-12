@@ -15,3 +15,14 @@ services:
       - DEFAULT_SWAP_POLICY=hold
     volumes:
       - /opt/bambu_spoolbridge:/data
+  # Optional Spoolman Instance, if needed
+  #spoolman:
+  #  image: ghcr.io/donkie/spoolman:latest
+  #  restart: unless-stopped
+  #  volumes:
+  #    - '/opt/spoolman:/home/app/.local/share/spoolman'
+  #  ports:
+  #    # Map the host machine's port 7912 to the container's port 8000
+  #    - 8000
+  #  environment:
+  #    - TZ=America/New_York # Optional, defaults to UTC

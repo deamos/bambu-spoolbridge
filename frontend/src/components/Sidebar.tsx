@@ -1,5 +1,7 @@
-import React from "react";
-import { Disc3, History, LayoutDashboard, Printer, Settings } from "lucide-react";
+import React, { useState } from "react";
+import { Disc3, History, LayoutDashboard, Printer, Settings, X } from "lucide-react";
+
+const HIDE_SUPPORT_KEY = "bambu_spoolbridge_hide_support";
 
 export type NavTab = "dashboard" | "printers" | "history" | "inventory" | "settings";
 
@@ -25,6 +27,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
   pendingCount,
   appVersion,
 }) => {
+  const [hideSupport, setHideSupport] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(HIDE_SUPPORT_KEY) === "true";
+    } catch {
+      return false;
+    }
+  });
+
+  const handleHideSupport = () => {
+    setHideSupport(true);
+    try {
+      window.localStorage.setItem(HIDE_SUPPORT_KEY, "true");
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-borderSubtle bg-[#0B0F14]">
       {/* Brand */}
@@ -73,7 +92,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         })}
       </nav>
 
-      {/* Bottom Settings */}
+      {/* Bottom Settings & Support */}
       <div className="border-t border-borderSubtle p-3">
         <button
           type="button"
@@ -87,6 +106,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <Settings className="h-4 w-4" />
           Settings
         </button>
+        {!hideSupport ? (
+          <div className="mt-3 border-t border-borderSubtle pt-3">
+            <div className="mb-2 flex items-center justify-between px-1">
+              <p className="text-[11px] font-medium text-slate-400">Support Me</p>
+              <button
+                type="button"
+                onClick={handleHideSupport}
+                aria-label="Hide Support Me"
+                title="Hide Support Me"
+                className="rounded p-0.5 text-slate-500 transition hover:bg-surface hover:text-slate-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <a
+              href="https://www.buymeacoffee.com/deamos"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block transition hover:opacity-90"
+            >
+              <img
+                src="https://cdn.buymeacoffee.com/buttons/v2/arial-yellow.png"
+                alt="Buy Me a Coffee"
+                className="h-auto w-full max-w-[217px] rounded-lg"
+              />
+            </a>
+          </div>
+        ) : null}
         {appVersion ? (
           <p className="mt-2 px-3 font-mono text-[10px] text-slate-500">
             v{appVersion}
