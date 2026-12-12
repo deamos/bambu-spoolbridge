@@ -214,9 +214,56 @@ class PrinterMqttWorker:
                     .order_by(PrintJob.started_at.desc())
                     .first()
                 )
-                if not active_job and prev_state not in ("RUNNING", "PREPARE", "PAUSE"):
+                incoming_task_id = str(print_data.get("task_id") or "").strip()
+                incoming_subtask = str(print_data.get("subtask_name") or "").strip()
+
+                # If a different print started (e.g. while container was restarting), finalize the stale job first
+                if active_job:
+                    task_changed = (
+                        bool(incoming_task_id)
+                        and incoming_task_id != "0"
+                        and bool(active_job.task_id)
+                        and active_job.task_id != "0"
+                        and incoming_task_id != active_job.task_id
+                    )
+                    name_changed = (
+                        not task_changed
+                        and bool(incoming_subtask)
+                        and bool(active_job.filename)
+                        and incoming_subtask.lower().replace(".gcode.3mf", "").replace(".3mf", "")
+                        != active_job.filename.lower().replace(".gcode.3mf", "").replace(".3mf", "")
+                        and (not active_job.task_id or active_job.task_id == "0")
+                    )
+                    if task_changed or name_changed:
+                        logger.info(
+                            "Detected new print (%s / %s) superseding stale active job #%s (%s / %s); finalizing old job",
+                            incoming_task_id,
+                            incoming_subtask,
+                            active_job.id,
+                            active_job.task_id,
+                            active_job.filename,
+                        )
+                        stale_status = "completed" if active_job.progress_percent >= 99 else "canceled"
+                        if spoolman_client.configured:
+                            try:
+                                self._cached_spools = await spoolman_client.list_spools()
+                            except Exception:
+                                pass
+                        await finalize_print_job(
+                            db=db,
+                            job=active_job,
+                            runtime=self._active_runtime,
+                            final_status=stale_status,
+                            spoolman_client=spoolman_client,
+                            spoolman_spools=self._cached_spools,
+                            swap_policy=swap_policy,
+                        )
+                        self._active_runtime = None
+                        active_job = None
+
+                if not active_job:
                     filename = str(print_data.get("subtask_name") or print_data.get("gcode_file") or "Print.3mf")
-                    task_id = str(print_data.get("task_id") or "")
+                    task_id = incoming_task_id
                     ams_mapping = print_data.get("ams_mapping") or []
                     if not isinstance(ams_mapping, list):
                         ams_mapping = []
