@@ -120,7 +120,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex min-h-screen bg-canvas text-slate-100">
+    <div className="flex h-screen overflow-hidden bg-canvas text-slate-100">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -129,7 +129,7 @@ export const App: React.FC = () => {
         appVersion={appVersion}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <Header
           printers={printers}
           selectedPrinterId={selectedPrinterId}

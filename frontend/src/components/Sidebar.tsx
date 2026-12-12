@@ -45,7 +45,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r border-borderSubtle bg-[#0B0F14]">
+    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-borderSubtle bg-[#0B0F14]">
       {/* Brand */}
       <div className="flex items-center gap-3 border-b border-borderSubtle px-5 py-4">
         <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-bambu/15 text-bambu ring-1 ring-bambu/40">
@@ -58,7 +58,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Main Nav */}
-      <nav className="flex-1 space-y-1 p-3">
+      <nav className="flex-1 space-y-1 overflow-y-auto p-3">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
