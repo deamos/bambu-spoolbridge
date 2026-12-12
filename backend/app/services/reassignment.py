@@ -5,7 +5,7 @@ from sqlalchemy.orm import Session
 
 from ..models import AmsSlot, DeductionAdjustment, FilamentDeduction
 from ..schemas import ReassignDeductionRequest
-from .print_tracker import calculate_weight_from_length_mm
+from .print_tracker import calculate_weight_from_length_mm, format_ams_slot_label
 from .spoolman import SpoolmanClient, SpoolmanError, format_spool_display_name, normalize_hex_color
 
 logger = logging.getLogger(__name__)
@@ -88,6 +88,20 @@ async def reassign_or_adjust_deduction(
     deduction.deducted_grams = new_grams
     deduction.status = "adjusted" if was_synced else "synced"
     deduction.error_message = ""
+
+    # If the deduction had a generic "Tray N" fallback label, resolve it from the printer's mapped slot
+    if deduction.slot_label.startswith("Tray ") and deduction.print_job:
+        mapped_slot = (
+            db.query(AmsSlot)
+            .filter(
+                AmsSlot.printer_id == deduction.print_job.printer_id,
+                AmsSlot.spoolman_spool_id == new_spool_id,
+            )
+            .first()
+        )
+        if mapped_slot:
+            deduction.global_tray_id = mapped_slot.global_tray_id
+            deduction.slot_label = format_ams_slot_label(mapped_slot, mapped_slot.global_tray_id)
 
     # Record immutable audit trail
     adjustment = DeductionAdjustment(

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowRight, Calculator, RefreshCw, X } from "lucide-react";
 import { api } from "../lib/api";
+import { formatUnitAndSlot, resolveDeductionSlotLabel } from "../lib/slotFormat";
 import type { FilamentDeduction, Printer, SpoolmanSpool, WeightPreview } from "../types";
 
 interface ReassignModalProps {
@@ -40,8 +41,9 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
     for (const p of printers) {
       for (const unit of p.ams_units) {
         for (const slot of unit.slots) {
+          const prettySlot = formatUnitAndSlot(unit, slot);
           if (slot.spoolman_spool_id) {
-            const loc = multiPrinter ? `${p.name} · ${slot.slot_label}` : slot.slot_label;
+            const loc = multiPrinter ? `${p.name} · ${prettySlot}` : prettySlot;
             const existing = locations.get(slot.spoolman_spool_id) || [];
             if (!existing.includes(loc)) {
               existing.push(loc);
@@ -51,15 +53,21 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
           if (
             p.id === printerId &&
             (slot.global_tray_id === deduction.global_tray_id ||
-              slot.slot_label === deduction.slot_label)
+              slot.slot_label === deduction.slot_label ||
+              prettySlot === deduction.slot_label)
           ) {
-            matchedSlotLabel = slot.slot_label;
+            matchedSlotLabel = prettySlot;
             if (slot.spoolman_spool_id) {
               matchedSpoolId = slot.spoolman_spool_id;
             }
           }
         }
       }
+    }
+
+    const currentPrinter = printers.find((p) => p.id === printerId) || null;
+    if (!matchedSlotLabel || matchedSlotLabel.startsWith("Tray ")) {
+      matchedSlotLabel = resolveDeductionSlotLabel(deduction, currentPrinter);
     }
 
     return {
@@ -161,7 +169,7 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
           <div>
             <h2 className="text-base font-semibold text-slate-100">Reassign Spool & Adjust Usage</h2>
             <p className="mt-0.5 font-mono text-xs text-slate-400">
-              {filename} · Slot {deduction.slot_label}
+              {filename} · {sameSlotLabel}
             </p>
           </div>
           <button
@@ -299,7 +307,7 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
               onChange={(e) => setAlsoUpdateLiveSlot(e.target.checked)}
               className="h-4 w-4 accent-bambu"
             />
-            Also link live AMS Slot {deduction.slot_label} to this spool for future prints
+            Also link live {sameSlotLabel} to this spool for future prints
           </label>
 
           {/* Spoolman Reconciliation Preview */}

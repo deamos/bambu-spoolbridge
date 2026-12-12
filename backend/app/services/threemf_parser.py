@@ -21,6 +21,7 @@ class SliceFilamentUsage:
     used_grams: float
     used_mm: float
     tray_info_idx: str = ""
+    global_tray_id: Optional[int] = None
 
 
 @dataclass

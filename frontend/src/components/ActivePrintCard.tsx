@@ -1,5 +1,6 @@
 import React from "react";
 import { Box, Flame, Layers } from "lucide-react";
+import { formatUnitAndSlot, resolveDeductionSlotLabel } from "../lib/slotFormat";
 import type { Printer, PrintJob } from "../types";
 
 interface ActivePrintCardProps {
@@ -13,9 +14,9 @@ export const ActivePrintCard: React.FC<ActivePrintCardProps> = ({ printer, activ
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference - (pct / 100) * circumference;
 
-  const activeSlot = printer?.ams_units
-    .flatMap((u) => u.slots)
-    .find((s) => s.global_tray_id === printer.active_tray_id);
+  const activeUnitAndSlot = printer?.ams_units
+    .flatMap((u) => u.slots.map((s) => ({ unit: u, slot: s })))
+    .find(({ slot }) => slot.global_tray_id === printer.active_tray_id);
 
   return (
     <div className="flex h-full flex-col rounded-2xl border border-borderSubtle bg-surface p-5">
@@ -91,13 +92,13 @@ export const ActivePrintCard: React.FC<ActivePrintCardProps> = ({ printer, activ
                     : "Calculating..."}
                 </span>
               </p>
-              {activeSlot ? (
+              {activeUnitAndSlot ? (
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-bambu/40 bg-bambu/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300">
                   <span
                     className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: activeSlot.tray_color }}
+                    style={{ backgroundColor: activeUnitAndSlot.slot.tray_color }}
                   />
-                  Extruding from {activeSlot.slot_label}
+                  Extruding from {formatUnitAndSlot(activeUnitAndSlot.unit, activeUnitAndSlot.slot)}
                 </div>
               ) : null}
             </div>
@@ -119,7 +120,9 @@ export const ActivePrintCard: React.FC<ActivePrintCardProps> = ({ printer, activ
                         className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/20"
                         style={{ backgroundColor: d.color_hex_snapshot }}
                       />
-                      <span className="font-mono text-slate-300">{d.slot_label}</span>
+                      <span className="font-mono text-slate-300">
+                        {resolveDeductionSlotLabel(d, printer)}
+                      </span>
                       <span className="truncate text-slate-400">
                         {d.spoolman_spool_id ? `Spoolman #${d.spoolman_spool_id}` : "Unmapped"}
                       </span>

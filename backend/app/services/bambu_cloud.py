@@ -466,6 +466,23 @@ def parse_cloud_task_to_metadata(
         color_raw = entry.get("targetColor") or entry.get("sourceColor") or entry.get("filamentColor")
         material = str(entry.get("filamentType") or "PLA").strip() or "PLA"
 
+        # Extract physical global tray ID from Bambu Cloud amsDetailMapping when present
+        parsed_tray_id: Optional[int] = None
+        if entry.get("amsId") is not None and entry.get("slotId") is not None:
+            try:
+                ams_num = int(entry["amsId"])
+                slot_num = int(entry["slotId"])
+                parsed_tray_id = ams_num if ams_num in (254, 255) or ams_num >= 128 else (ams_num * 4) + slot_num
+            except (TypeError, ValueError):
+                parsed_tray_id = None
+        elif entry.get("ams") is not None:
+            try:
+                val = int(entry["ams"])
+                if val >= 0:
+                    parsed_tray_id = val
+            except (TypeError, ValueError):
+                parsed_tray_id = None
+
         if weight <= 0:
             if not filament_id and total_weight > 0 and len(ams_mapping) == 1:
                 unassigned_weight += total_weight
@@ -481,6 +498,7 @@ def parse_cloud_task_to_metadata(
                 used_grams=round(weight, 3),
                 used_mm=approx_mm,
                 tray_info_idx=filament_id,
+                global_tray_id=parsed_tray_id,
             )
         )
 

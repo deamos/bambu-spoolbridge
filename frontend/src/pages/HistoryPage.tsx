@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { AlertCircle, ArrowRight, Box, CheckCircle2, Download, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
+import { resolveDeductionSlotLabel } from "../lib/slotFormat";
 import type { FilamentDeduction, HistoryKpis, Printer, PrintJob } from "../types";
 import { ReassignModal } from "../components/ReassignModal";
 
@@ -263,10 +264,15 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                                 className="h-2.5 w-2.5 rounded-full ring-1 ring-white/20"
                                 style={{ backgroundColor: d.color_hex_snapshot }}
                               />
-                              <span>
-                                {d.spoolman_spool_id ? `#${d.spoolman_spool_id}` : d.slot_label}{" "}
-                                {d.material_snapshot} -{d.deducted_grams.toFixed(1)}g
-                              </span>
+                                <span>
+                                  {d.spoolman_spool_id
+                                    ? `#${d.spoolman_spool_id}`
+                                    : resolveDeductionSlotLabel(
+                                        d,
+                                        printers.find((p) => p.id === job.printer_id)
+                                      )}{" "}
+                                  {d.material_snapshot} -{d.deducted_grams.toFixed(1)}g
+                                </span>
                             </button>
                           </React.Fragment>
                         ))}

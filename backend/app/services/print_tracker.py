@@ -46,6 +46,28 @@ def _find_slot_by_global_tray(db: Session, printer_id: int, global_tray_id: int)
     )
 
 
+def format_ams_slot_label(slot: Optional[AmsSlot], global_tray_id: int) -> str:
+    """Format a human-readable AMS unit + slot label (e.g. 'AMS A · Slot 1', 'External Spool')."""
+    if slot is not None:
+        if slot.ams_id in (254, 255):
+            return "External Spool"
+        unit = slot.ams_unit
+        unit_type = unit.unit_type if unit else "AMS"
+        if slot.ams_id >= 128:
+            return f"{unit_type} · Slot {slot.tray_id + 1}"
+        letter = chr(ord("A") + (slot.ams_id % 26))
+        return f"{unit_type} {letter} · Slot {slot.tray_id + 1}"
+
+    if global_tray_id in (254, 255):
+        return "External Spool"
+    if global_tray_id >= 128:
+        return f"AMS HT · Slot {(global_tray_id - 128) + 1}"
+    if global_tray_id >= 0:
+        letter = chr(ord("A") + ((global_tray_id // 4) % 26))
+        return f"AMS {letter} · Slot {(global_tray_id % 4) + 1}"
+    return "External Spool"
+
+
 def start_or_attach_print_job(
     db: Session,
     printer: Printer,
@@ -78,25 +100,27 @@ def start_or_attach_print_job(
 
     if metadata and metadata.filaments:
         for idx, fil in enumerate(metadata.filaments):
-            # Map virtual filament index to physical global tray ID via ams_mapping
+            # Map virtual filament index to physical global tray ID via ams_mapping or cloud metadata
             map_idx = fil.virtual_id - 1 if fil.virtual_id > 0 else idx
-            global_tray_id = (
-                ams_mapping[map_idx]
-                if 0 <= map_idx < len(ams_mapping) and ams_mapping[map_idx] >= 0
-                else (printer.active_tray_id if printer.active_tray_id is not None else 0)
-            )
+            if 0 <= map_idx < len(ams_mapping) and ams_mapping[map_idx] >= 0:
+                global_tray_id = ams_mapping[map_idx]
+            elif fil.global_tray_id is not None and fil.global_tray_id >= 0:
+                global_tray_id = fil.global_tray_id
+            else:
+                global_tray_id = printer.active_tray_id if printer.active_tray_id is not None else 0
             slot = _find_slot_by_global_tray(db, printer.id, global_tray_id)
+            display_slot_label = format_ams_slot_label(slot, global_tray_id)
 
             ded = FilamentDeduction(
                 print_job_id=job.id,
-                slot_label=slot.slot_label if slot else f"Tray {global_tray_id}",
+                slot_label=display_slot_label,
                 global_tray_id=global_tray_id,
                 virtual_filament_id=fil.virtual_id,
                 spoolman_spool_id=slot.spoolman_spool_id if (slot and slot.mapping_status == "linked") else None,
                 spool_name_snapshot=(
                     slot.spoolman_spool_name
                     if (slot and slot.mapping_status == "linked" and slot.spoolman_spool_name)
-                    else f"{fil.material} ({slot.slot_label if slot else 'Unmapped'})"
+                    else f"{fil.material} ({display_slot_label})"
                 ),
                 color_hex_snapshot=slot.tray_color if slot else fil.color_hex,
                 material_snapshot=slot.tray_type if (slot and slot.tray_type) else fil.material,
@@ -232,9 +256,10 @@ async def finalize_print_job(
             source_ded.deducted_mm = first_mm
 
             backup_slot = _find_slot_by_global_tray(db, job.printer_id, transition.to_global_tray_id)
+            backup_label = format_ams_slot_label(backup_slot, transition.to_global_tray_id)
             backup_ded = FilamentDeduction(
                 print_job_id=job.id,
-                slot_label=backup_slot.slot_label if backup_slot else f"Tray {transition.to_global_tray_id}",
+                slot_label=backup_label,
                 global_tray_id=transition.to_global_tray_id,
                 virtual_filament_id=source_ded.virtual_filament_id,
                 spoolman_spool_id=(
