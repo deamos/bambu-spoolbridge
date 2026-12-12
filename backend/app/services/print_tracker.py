@@ -53,10 +53,17 @@ def format_ams_slot_label(slot: Optional[AmsSlot], global_tray_id: int) -> str:
             return "External Spool"
         unit = slot.ams_unit
         unit_type = unit.unit_type if unit else "AMS"
+        # Prefer the unit letter already assigned to unit.label / slot.slot_label (e.g. H3C ams_id=32 -> Unit A)
+        letter = ""
+        if unit and "Unit " in unit.label:
+            letter = unit.label.split("Unit ", 1)[1].strip()[:1].upper()
+        elif slot.slot_label and slot.slot_label[0].isalpha() and slot.slot_label != "EXT":
+            letter = slot.slot_label[0].upper()
+        if letter:
+            return f"{unit_type} {letter} · Slot {slot.tray_id + 1}"
         if slot.ams_id >= 128:
             return f"{unit_type} · Slot {slot.tray_id + 1}"
-        letter = chr(ord("A") + (slot.ams_id % 26))
-        return f"{unit_type} {letter} · Slot {slot.tray_id + 1}"
+        return f"{unit_type} · Slot {slot.tray_id + 1}"
 
     if global_tray_id in (254, 255):
         return "External Spool"

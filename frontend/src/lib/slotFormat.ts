@@ -5,11 +5,17 @@ export function formatUnitAndSlot(unit: AmsUnit, slot: AmsSlot): string {
     return "External Spool";
   }
   const unitType = unit.unit_type || "AMS";
+  // Derive the unit letter from the already-assigned unit label / slot label so it always matches the dashboard
+  // (e.g., H3C AMS 3H uses ams_id=32 which is mapped to "Unit A" / "A1..A9").
+  const unitLetterMatch =
+    unit.label.match(/Unit\s+([A-Z])/i) || slot.slot_label.match(/^([A-Z])\d+$/i);
+  if (unitLetterMatch) {
+    return `${unitType} ${unitLetterMatch[1].toUpperCase()} · Slot ${slot.tray_id + 1}`;
+  }
   if (slot.ams_id >= 128) {
     return `${unitType} · Slot ${slot.tray_id + 1}`;
   }
-  const letter = String.fromCharCode(65 + (slot.ams_id % 26));
-  return `${unitType} ${letter} · Slot ${slot.tray_id + 1}`;
+  return `${unit.label || unitType} · Slot ${slot.tray_id + 1}`;
 }
 
 export function resolveDeductionSlotLabel(
