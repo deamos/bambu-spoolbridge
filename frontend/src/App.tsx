@@ -24,6 +24,7 @@ export const App: React.FC = () => {
 
   const [selectedSlot, setSelectedSlot] = useState<AmsSlot | null>(null);
   const [showAddPrinter, setShowAddPrinter] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   const loadAll = useCallback(async () => {
     try {
@@ -120,13 +121,15 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen overflow-hidden bg-canvas text-slate-100">
+    <div className="flex h-screen supports-[height:100dvh]:h-dvh overflow-hidden bg-canvas text-slate-100">
       <Sidebar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         openSwapCount={openSwapCount}
         pendingCount={pendingCount}
         appVersion={appVersion}
+        mobileOpen={mobileNavOpen}
+        onCloseMobile={() => setMobileNavOpen(false)}
       />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -142,6 +145,8 @@ export const App: React.FC = () => {
           onChangeViewMode={setViewMode}
           onOpenAddPrinter={() => setShowAddPrinter(true)}
           showViewToggle={activeTab === "dashboard"}
+          onOpenMobileNav={() => setMobileNavOpen(true)}
+          mobileAlertCount={openSwapCount + pendingCount}
         />
 
         <main className="flex-1 overflow-y-auto">

@@ -218,7 +218,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   };
 
   return (
-    <div className="max-w-2xl space-y-6 p-6">
+    <div className="max-w-2xl space-y-4 p-4 sm:space-y-6 sm:p-6">
       <div>
         <h1 className="text-xl font-bold text-slate-100">Settings</h1>
         <p className="mt-0.5 text-xs text-slate-400">
@@ -227,7 +227,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       </div>
 
       {/* Spoolman & Swap Policy Card */}
-      <form onSubmit={handleSave} className="space-y-6 rounded-2xl border border-borderSubtle bg-surface p-6">
+      <form onSubmit={handleSave} className="space-y-5 rounded-2xl border border-borderSubtle bg-surface p-4 sm:space-y-6 sm:p-6">
         <div>
           <label className="block text-sm font-medium text-slate-200">Spoolman Server URL</label>
           <input
@@ -315,8 +315,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       </form>
 
       {/* Bambu Cloud Account Card */}
-      <div className="space-y-5 rounded-2xl border border-borderSubtle bg-surface p-6">
-        <div className="flex items-start justify-between gap-3">
+      <div className="space-y-5 rounded-2xl border border-borderSubtle bg-surface p-4 sm:p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2 text-sm font-semibold text-slate-100">
               <Cloud className="h-4 w-4 text-sky-400" />

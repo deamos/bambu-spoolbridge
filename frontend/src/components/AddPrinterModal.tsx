@@ -103,9 +103,9 @@ export const AddPrinterModal: React.FC<AddPrinterModalProps> = ({ onClose, onCre
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-borderSubtle bg-surface shadow-2xl">
-        <div className="flex items-center justify-between border-b border-borderSubtle px-6 py-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-4">
+      <div className="flex max-h-[90dvh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-borderSubtle bg-surface shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between border-b border-borderSubtle px-4 py-3 sm:px-6 sm:py-4">
           <h2 className="text-base font-semibold text-slate-100">Add Bambu Lab Printer</h2>
           <button
             type="button"
@@ -116,7 +116,7 @@ export const AddPrinterModal: React.FC<AddPrinterModalProps> = ({ onClose, onCre
           </button>
         </div>
 
-        <div className="max-h-[80vh] space-y-4 overflow-y-auto p-6">
+        <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
           {/* Connection Mode Toggle */}
           <div className="grid grid-cols-2 gap-2 rounded-xl border border-borderSubtle bg-canvas p-1">
             <button

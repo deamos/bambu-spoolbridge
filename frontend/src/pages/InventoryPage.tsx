@@ -227,7 +227,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ printers }) => {
   };
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-4 p-4 sm:space-y-6 sm:p-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -278,9 +278,9 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ printers }) => {
 
       {/* Filter & Sort Toolbar */}
       <div className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
           {/* Search */}
-          <div className="relative min-w-[240px] flex-1">
+          <div className="relative w-full sm:min-w-[240px] sm:flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
             <input
               value={search}
@@ -508,8 +508,83 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ printers }) => {
         </div>
       ) : (
         /* List View */
-        <div className="overflow-x-auto rounded-2xl border border-borderSubtle bg-surface">
-          <table className="w-full min-w-[760px] border-collapse text-left">
+        <>
+          {/* Mobile Stacked List */}
+          <div className="divide-y divide-borderSubtle overflow-hidden rounded-2xl border border-borderSubtle bg-surface md:hidden">
+            {filteredAndSorted.map((s) => {
+              const pct = getRemainingPct(s);
+              const mountedLocations = mountedBySpoolId.get(s.id) || [];
+              const isMounted = mountedLocations.length > 0;
+              return (
+                <div
+                  key={s.id}
+                  className={`space-y-2.5 p-3.5 ${isMounted ? "bg-bambu/[0.04]" : ""}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className="h-6 w-6 shrink-0 rounded-full ring-2 ring-white/10"
+                        style={{ backgroundColor: s.color_hex }}
+                      />
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-slate-100">
+                          <span className="font-mono text-slate-400">#{s.id}</span> {s.display_name}
+                        </p>
+                        <p className="font-mono text-[11px] text-slate-400">
+                          {s.material} · {s.density} g/cm³
+                          {s.location ? (
+                            <span className="ml-1.5 inline-flex items-center gap-0.5 text-slate-500">
+                              · <MapPin className="inline h-2.5 w-2.5" /> {s.location}
+                            </span>
+                          ) : null}
+                        </p>
+                      </div>
+                    </div>
+                    {s.rfid_tag ? (
+                      <span
+                        title={`RFID: ${s.rfid_tag}`}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md bg-bambu/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300"
+                      >
+                        <Radio className="h-2.5 w-2.5" />
+                        RFID
+                      </span>
+                    ) : null}
+                  </div>
+
+                  {isMounted ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {mountedLocations.map((loc) => (
+                        <span
+                          key={loc}
+                          className="inline-flex items-center gap-1 rounded-md border border-bambu/35 bg-bambu/10 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-300"
+                        >
+                          <Disc3 className="h-2.5 w-2.5 shrink-0" />
+                          Mounted · {loc}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  <div>
+                    <div className="flex justify-between font-mono text-xs text-slate-300 tabular-nums">
+                      <span>{s.remaining_weight.toFixed(0)}g left</span>
+                      <span className="text-slate-500">{pct}%</span>
+                    </div>
+                    <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className="h-full rounded-full"
+                        style={{ width: `${pct}%`, backgroundColor: s.color_hex }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table List */}
+          <div className="hidden overflow-x-auto rounded-2xl border border-borderSubtle bg-surface md:block">
+            <table className="w-full min-w-[760px] border-collapse text-left">
             <thead>
               <tr className="border-b border-borderSubtle bg-[#0B0F14]/60 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 <th className="px-4 py-3">
@@ -638,7 +713,8 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ printers }) => {
               })}
             </tbody>
           </table>
-        </div>
+          </div>
+        </>
       )}
     </div>
   );

@@ -38,7 +38,7 @@ export const PrintersPage: React.FC<PrintersPageProps> = ({
   };
 
   return (
-    <div className="space-y-6 p-6">
+    <div className="space-y-4 p-4 sm:space-y-6 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold text-slate-100">Printers &amp; AMS Units</h1>
@@ -46,7 +46,7 @@ export const PrintersPage: React.FC<PrintersPageProps> = ({
             Manage local LAN and Bambu Cloud MQTT connections. Connected AMS, AMS 2 Pro, AMS HT, and External Spool units are discovered automatically.
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
             onClick={onSeedDemo}
@@ -70,9 +70,9 @@ export const PrintersPage: React.FC<PrintersPageProps> = ({
         {printers.map((p) => {
           const totalSlots = p.ams_units.reduce((acc, u) => acc + u.slots.length, 0);
           return (
-            <div key={p.id} className="rounded-2xl border border-borderSubtle bg-surface p-5">
-              <div className="flex items-start justify-between gap-3">
-                <div>
+            <div key={p.id} className="rounded-2xl border border-borderSubtle bg-surface p-4 sm:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-2.5 sm:gap-3">
+                <div className="min-w-0">
                   <div className="flex items-center gap-2">
                     <h2 className="text-base font-semibold text-slate-100">{p.name}</h2>
                     <span

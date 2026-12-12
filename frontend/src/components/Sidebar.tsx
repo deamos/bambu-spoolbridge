@@ -11,6 +11,8 @@ interface SidebarProps {
   openSwapCount: number;
   pendingCount: number;
   appVersion?: string;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -26,6 +28,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   openSwapCount,
   pendingCount,
   appVersion,
+  mobileOpen = false,
+  onCloseMobile,
 }) => {
   const [hideSupport, setHideSupport] = useState<boolean>(() => {
     try {
@@ -44,29 +48,60 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  return (
-    <aside className="flex h-full w-60 shrink-0 flex-col border-r border-borderSubtle bg-[#0B0F14]">
-      {/* Brand */}
-      <div className="flex items-center gap-3 border-b border-borderSubtle px-5 py-4">
-        <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-bambu/15 text-bambu ring-1 ring-bambu/40">
-          <Disc3 className="h-5 w-5" />
-        </div>
-        <div className="min-w-0">
-          <p className="truncate text-sm font-bold tracking-tight text-slate-100">Bambu SpoolBridge</p>
-          <p className="truncate text-[11px] text-slate-400">Bambu Lab × Spoolman</p>
-        </div>
-      </div>
+  const handleNavClick = (tab: NavTab) => {
+    onSelectTab(tab);
+    onCloseMobile?.();
+  };
 
-      {/* Main Nav */}
-      <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const active = activeTab === item.id;
-          return (
+  return (
+    <>
+      {/* Mobile backdrop */}
+      {mobileOpen ? (
+        <div
+          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-sm lg:hidden"
+          onClick={onCloseMobile}
+          aria-hidden="true"
+        />
+      ) : null}
+
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 flex h-full w-64 shrink-0 flex-col border-r border-borderSubtle bg-[#0B0F14] transition-transform duration-200 ease-out lg:static lg:z-auto lg:w-60 lg:translate-x-0 ${
+          mobileOpen ? "translate-x-0" : "-translate-x-full"
+        }`}
+      >
+        {/* Brand */}
+        <div className="flex items-center justify-between gap-2 border-b border-borderSubtle px-4 py-4 lg:px-5">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-bambu/15 text-bambu ring-1 ring-bambu/40">
+              <Disc3 className="h-5 w-5" />
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold tracking-tight text-slate-100">Bambu SpoolBridge</p>
+              <p className="truncate text-[11px] text-slate-400">Bambu Lab × Spoolman</p>
+            </div>
+          </div>
+          {onCloseMobile ? (
             <button
-              key={item.id}
               type="button"
-              onClick={() => onSelectTab(item.id)}
+              onClick={onCloseMobile}
+              aria-label="Close navigation menu"
+              className="rounded-lg p-1.5 text-slate-400 hover:bg-surface hover:text-slate-100 lg:hidden"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          ) : null}
+        </div>
+
+        {/* Main Nav */}
+        <nav className="flex-1 space-y-1 overflow-y-auto p-3">
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleNavClick(item.id)}
               className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-medium transition ${
                 active
                   ? "bg-bambu/15 text-emerald-300 ring-1 ring-bambu/30"
@@ -96,7 +131,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="border-t border-borderSubtle p-3">
         <button
           type="button"
-          onClick={() => onSelectTab("settings")}
+          onClick={() => handleNavClick("settings")}
           className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
             activeTab === "settings"
               ? "bg-bambu/15 text-emerald-300 ring-1 ring-bambu/30"
@@ -140,6 +175,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </p>
         ) : null}
       </div>
-    </aside>
+      </aside>
+    </>
   );
 };

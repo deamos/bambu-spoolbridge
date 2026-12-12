@@ -23,8 +23,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 }) => {
   if (!printer) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center p-10 text-center">
-        <div className="max-w-md rounded-2xl border border-borderSubtle bg-surface p-8">
+      <div className="flex flex-1 flex-col items-center justify-center p-4 text-center sm:p-10">
+        <div className="max-w-md rounded-2xl border border-borderSubtle bg-surface p-6 sm:p-8">
           <h1 className="text-xl font-bold text-slate-100">Welcome to Bambu SpoolBridge</h1>
           <p className="mt-2 text-sm text-slate-400">
             Connect your Bambu Lab printer via LAN IP &amp; Access Code to auto-discover all connected AMS, AMS 2 Pro, AMS HT, and External Spool slots dynamically (1 to 24+ spools).
@@ -63,7 +63,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const singleSlotUnits = printer.ams_units.filter((u) => u.slots.length <= 1);
 
   return (
-    <div className="grid grid-cols-1 gap-6 p-6 xl:grid-cols-12">
+    <div className="grid grid-cols-1 gap-4 p-4 sm:gap-6 sm:p-6 xl:grid-cols-12">
       {/* Left/Center: Dynamic Multi-AMS Units (scales 1 to 24+ spools) */}
       <div className="space-y-4 xl:col-span-8">
         <div className="flex flex-wrap items-center justify-between gap-2">

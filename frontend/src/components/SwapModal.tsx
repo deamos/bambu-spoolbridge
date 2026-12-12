@@ -86,11 +86,11 @@ export const SwapModal: React.FC<SwapModalProps> = ({ slot, onClose, onLinked })
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-4xl overflow-hidden rounded-2xl border border-borderSubtle bg-surface shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-4">
+      <div className="flex max-h-[90dvh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-borderSubtle bg-surface shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-borderSubtle px-6 py-4">
-          <div className="flex items-center gap-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-borderSubtle px-4 py-3 sm:px-6 sm:py-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
             {slot.mapping_status === "swap_detected" ? (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 px-2.5 py-1 text-xs font-semibold text-amber-300">
                 <AlertTriangle className="h-3.5 w-3.5" />
@@ -113,7 +113,7 @@ export const SwapModal: React.FC<SwapModalProps> = ({ slot, onClose, onLinked })
         </div>
 
         {/* Two-column body */}
-        <div className="grid grid-cols-1 gap-6 p-6 md:grid-cols-12">
+        <div className="grid flex-1 grid-cols-1 gap-4 overflow-y-auto p-4 sm:gap-6 sm:p-6 md:grid-cols-12">
           {/* Left: Printer Telemetry Before -> After */}
           <div className="space-y-4 md:col-span-5">
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
@@ -295,7 +295,7 @@ export const SwapModal: React.FC<SwapModalProps> = ({ slot, onClose, onLinked })
         </div>
 
         {/* Footer */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-borderSubtle bg-canvas/60 px-6 py-3.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-borderSubtle bg-canvas/60 px-4 py-3 sm:gap-3 sm:px-6 sm:py-3.5">
           <div>
             {slot.spoolman_spool_id !== null ? (
               <button

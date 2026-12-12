@@ -222,25 +222,25 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-xl overflow-hidden rounded-2xl border border-borderSubtle bg-surface shadow-2xl">
-        <div className="flex items-center justify-between border-b border-borderSubtle px-6 py-4">
-          <div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-4">
+      <div className="flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-borderSubtle bg-surface shadow-2xl">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-borderSubtle px-4 py-3 sm:px-6 sm:py-4">
+          <div className="min-w-0">
             <h2 className="text-base font-semibold text-slate-100">Reassign Spool & Adjust Usage</h2>
-            <p className="mt-0.5 font-mono text-xs text-slate-400">
+            <p className="mt-0.5 truncate font-mono text-xs text-slate-400">
               {filename} · {sameSlotLabel}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-400 hover:bg-surfaceElevated hover:text-slate-100"
+            className="shrink-0 rounded-lg p-1.5 text-slate-400 hover:bg-surfaceElevated hover:text-slate-100"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="max-h-[75vh] space-y-4 overflow-y-auto p-6">
+        <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-6">
           {deduction.error_message ? (
             <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200">
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
@@ -444,7 +444,7 @@ export const ReassignModal: React.FC<ReassignModalProps> = ({
           ) : null}
         </div>
 
-        <div className="flex items-center justify-end gap-2.5 border-t border-borderSubtle bg-canvas/60 px-6 py-3.5">
+        <div className="flex shrink-0 items-center justify-end gap-2.5 border-t border-borderSubtle bg-canvas/60 px-4 py-3 sm:px-6 sm:py-3.5">
           <button
             type="button"
             onClick={onClose}
