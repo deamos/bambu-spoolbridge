@@ -220,7 +220,7 @@ def record_print_progress(
 
 
 def _compute_completion_fraction(job: PrintJob) -> float:
-    if job.status == "completed":
+    if job.status == "completed" or job.progress_percent >= 100:
         return 1.0
     if job.total_layer_num > 0 and job.layer_num > 0:
         return max(0.0, min(1.0, job.layer_num / job.total_layer_num))

@@ -293,7 +293,7 @@ class PrinterMqttWorker:
                         active_tray_id=printer.active_tray_id,
                     )
 
-            elif gcode_state in ("FINISH", "FAILED", "IDLE") and prev_state in ("RUNNING", "PAUSE", "PREPARE"):
+            elif gcode_state in ("FINISH", "FAILED", "IDLE"):
                 active_job = (
                     db.query(PrintJob)
                     .filter(PrintJob.printer_id == printer.id, PrintJob.status == "printing")
@@ -301,7 +301,19 @@ class PrinterMqttWorker:
                     .first()
                 )
                 if active_job:
-                    final_status = "completed" if gcode_state == "FINISH" else "canceled"
+                    # Update final progress from this packet before deciding completed vs canceled
+                    if print_data.get("mc_percent") is not None:
+                        try:
+                            active_job.progress_percent = max(
+                                active_job.progress_percent, int(print_data["mc_percent"])
+                            )
+                        except (TypeError, ValueError):
+                            pass
+                    final_status = (
+                        "completed"
+                        if (gcode_state == "FINISH" or (gcode_state == "IDLE" and active_job.progress_percent >= 99))
+                        else "canceled"
+                    )
                     # Refresh Spoolman list right before deduction
                     if spoolman_client.configured:
                         try:
