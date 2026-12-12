@@ -1,10 +1,9 @@
 services:
   bambu-spoolbridge:
-    build: .
+    image: deamos/bambu-spoolbridge:latest
+    #build: .
     container_name: bambu-spoolbridge
     restart: unless-stopped
-    networks:
-      - web
     ports:
       - 8080
     environment:
@@ -16,16 +15,3 @@ services:
       - DEFAULT_SWAP_POLICY=hold
     volumes:
       - /opt/bambu_spoolbridge:/data
-    labels:
-      traefik.enable: true
-      traefik.http.routers.spoolbridge.rule: Host(`spoolbridge.internal.divby0.net`)
-      traefik.http.middlewares.spoolbridge-redirectscheme.redirectscheme.permanent: true
-      traefik.http.middlewares.spoolbridge-redirectscheme.redirectscheme.scheme: https
-      traefik.http.routers.spoolbridge.middlewares: spoolbridge-redirectscheme
-      traefik.http.routers.spoolbridge-https.rule: Host(`spoolbridge.internal.divby0.net`)
-      traefik.http.routers.spoolbridge-https.entrypoints: https
-      traefik.http.routers.spoolbridge-https.tls.certresolver: le
-      traefik.http.routers.spoolbridge-https.tls: true
-networks:
-  web:
-    external: true
