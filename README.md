@@ -1,6 +1,6 @@
 # Bambu SpoolBridge (`Bambu Lab × Spoolman`)
 
-A modern, self-hosted, Dockerized filament monitor and inventory bridge connecting **Bambu Lab 3D printers** (X1, P1, A1, and H2 series) with **Spoolman**.
+A modern, self-hosted, Dockerized filament monitor and inventory bridge connecting **Bambu Lab 3D printers** (X1, P1, A1, H2, and H3 series) with **Spoolman**.
 
 ## Key Features
 
@@ -11,6 +11,24 @@ A modern, self-hosted, Dockerized filament monitor and inventory bridge connecti
   2. **Non-RFID / Third-Party Swap Detection:** Monitors `tray_exist_bits` physical remove/reinsert transitions, material/color changes, and remaining-weight jumps, surfacing a **Smart Match** modal ranked by material + CIE Lab color similarity.
   3. **Mid-Print AMS Auto-Refill Splitting:** Detects `tray_now` failover to a backup spool mid-print and splits filament deductions accurately across both Spoolman spools.
   4. **Retroactive Print History Reassignment:** Click **Reassign / Adjust** on any job in Print History to refund the wrongly mapped spool (`PATCH used_weight`), optionally recalculate grams from extruded length using the correct spool's density, charge the right spool (`PUT /use`) with automatic rollback safety, and optionally update the live AMS slot.
+
+---
+
+## Screenshots
+
+### Dashboard & Live Multi-Spool Tracking
+![Dashboard showing dynamically discovered AMS slots and active multi-spool print job](docs/screenshots/dashboard.png)
+
+### Print History & Usage Ledger
+![Print History showing tracked jobs, per-filament Spoolman deductions, and Reassign/Adjust controls](docs/screenshots/print-history.png)
+
+### Spoolman Inventory with Mounted Indicators
+![Spoolman Inventory showing active spools, remaining weights, and mounted AMS slot badges](docs/screenshots/spoolman-inventory.png)
+
+### Add Printer (LAN Mode & Bambu Cloud Auto-Discovery)
+<p align="center">
+  <img src="docs/screenshots/add-printer-cloud.png" alt="Add Bambu Lab Printer modal with LAN Mode and Bambu Cloud auto-discovery" width="460" />
+</p>
 
 ---
 

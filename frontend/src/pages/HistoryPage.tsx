@@ -177,13 +177,23 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
         </div>
       </div>
 
+      {/* Active Print Info Banner */}
+      {jobs.some((j) => j.status === "printing") ? (
+        <div className="flex items-center gap-3 rounded-xl border border-blue-500/40 bg-blue-500/10 px-4 py-3 text-xs text-blue-200">
+          <RefreshCw className="h-4 w-4 shrink-0 animate-spin text-blue-400" />
+          <span>
+            <strong>Print in progress</strong> — filament usage shown in blue is a live estimate and will be deducted from Spoolman automatically upon completion.
+          </span>
+        </div>
+      ) : null}
+
       {/* Pending Confirmation Alert */}
       {kpis && kpis.pending_confirmations > 0 ? (
         <div className="flex items-center gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
           <AlertCircle className="h-4 w-4 shrink-0 text-amber-400" />
           <span>
             <strong>{kpis.pending_confirmations}</strong> filament deduction(s) are held in{" "}
-            <strong>Pending Confirmation</strong> due to an unverified spool swap or spool remaining overflow. Click any yellow chip below to select the spool for the excess and sync Spoolman.
+            <strong>Pending Confirmation</strong> due to an unverified spool swap or spool remaining overflow. Click any yellow chip below to assign the right spool and sync Spoolman.
           </span>
         </div>
       ) : null}
@@ -251,9 +261,15 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                               onClick={() =>
                                 setEditing({ deduction: d, filename: job.filename, printerId: job.printer_id })
                               }
-                              title={d.error_message || "Click to reassign spool or adjust weight"}
+                              title={
+                                job.status === "printing"
+                                  ? "Currently printing — will deduct automatically upon completion"
+                                  : d.error_message || "Click to reassign spool or adjust weight"
+                              }
                               className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-xs transition ${
-                                d.status === "pending_confirmation"
+                                job.status === "printing"
+                                  ? "border-blue-500/40 bg-blue-500/10 text-blue-200 hover:bg-blue-500/20"
+                                  : d.status === "pending_confirmation"
                                   ? "border-amber-500/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
                                   : d.status === "adjusted"
                                   ? "border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20"

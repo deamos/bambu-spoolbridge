@@ -98,6 +98,9 @@ def get_history_kpis(
         if job.auto_refill_occurred:
             auto_refill += 1
         for d in job.deductions:
+            # Active printing jobs haven't finalized yet; don't count them as pending confirmation
+            if job.status == "printing":
+                continue
             total_deds += 1
             if d.status in ("synced", "adjusted"):
                 synced_deds += 1
