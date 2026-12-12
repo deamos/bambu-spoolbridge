@@ -460,20 +460,47 @@ def parse_cloud_task_to_metadata(
     filaments: list[SliceFilamentUsage] = []
     unassigned_weight = 0.0
 
+    if ams_mapping:
+        logger.info(
+            "Bambu Cloud task '%s' amsDetailMapping (%d entries): %s",
+            title,
+            len(ams_mapping),
+            [
+                {
+                    k: e.get(k)
+                    for k in ("ams", "amsId", "ams_id", "slotId", "slot_id", "target", "targetColor", "sourceColor", "weight")
+                    if k in e
+                }
+                for e in ams_mapping[:12]
+            ],
+        )
+
     for idx, entry in enumerate(ams_mapping):
         weight = float(entry.get("weight") or 0.0)
         filament_id = str(entry.get("filamentId") or "").strip()
         color_raw = entry.get("targetColor") or entry.get("sourceColor") or entry.get("filamentColor")
         material = str(entry.get("filamentType") or "PLA").strip() or "PLA"
 
-        # Extract physical global tray ID from Bambu Cloud amsDetailMapping when present
+        # Extract physical (ams_id, slot_id) and global_tray_id from Bambu Cloud amsDetailMapping
+        parsed_ams_id: Optional[int] = None
+        parsed_slot_id: Optional[int] = None
         parsed_tray_id: Optional[int] = None
-        if entry.get("amsId") is not None and entry.get("slotId") is not None:
+
+        raw_ams_id = entry.get("amsId") if entry.get("amsId") is not None else entry.get("ams_id")
+        raw_slot_id = entry.get("slotId") if entry.get("slotId") is not None else entry.get("slot_id")
+
+        if raw_ams_id is not None and raw_slot_id is not None:
             try:
-                ams_num = int(entry["amsId"])
-                slot_num = int(entry["slotId"])
-                parsed_tray_id = ams_num if ams_num in (254, 255) or ams_num >= 128 else (ams_num * 4) + slot_num
+                parsed_ams_id = int(raw_ams_id)
+                parsed_slot_id = int(raw_slot_id)
+                parsed_tray_id = (
+                    parsed_ams_id
+                    if parsed_ams_id in (254, 255) or parsed_ams_id >= 128
+                    else (parsed_ams_id * 4) + parsed_slot_id
+                )
             except (TypeError, ValueError):
+                parsed_ams_id = None
+                parsed_slot_id = None
                 parsed_tray_id = None
         elif entry.get("ams") is not None:
             try:
@@ -499,6 +526,8 @@ def parse_cloud_task_to_metadata(
                 used_mm=approx_mm,
                 tray_info_idx=filament_id,
                 global_tray_id=parsed_tray_id,
+                ams_id=parsed_ams_id,
+                slot_id=parsed_slot_id,
             )
         )
 

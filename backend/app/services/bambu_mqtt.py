@@ -267,6 +267,17 @@ class PrinterMqttWorker:
                     ams_mapping = print_data.get("ams_mapping") or []
                     if not isinstance(ams_mapping, list):
                         ams_mapping = []
+                    ams_mapping2 = print_data.get("ams_mapping2") or []
+                    if not isinstance(ams_mapping2, list):
+                        ams_mapping2 = []
+                    logger.info(
+                        "Starting print job '%s' (task_id=%s) on %s: ams_mapping=%s ams_mapping2=%s",
+                        filename,
+                        task_id,
+                        printer.serial_number,
+                        ams_mapping,
+                        ams_mapping2,
+                    )
                     access_code = settings.decrypt_secret(printer.access_code_enc) if printer.access_code_enc else ""
                     cloud_creds = get_cloud_credentials(db)
                     meta = None
@@ -321,6 +332,7 @@ class PrinterMqttWorker:
                         filename=(meta.filename if meta and meta.filename else filename),
                         task_id=task_id,
                         ams_mapping=[int(x) for x in ams_mapping if isinstance(x, (int, str)) and str(x).lstrip("-").isdigit()],
+                        ams_mapping2=ams_mapping2,
                         metadata=meta,
                         total_layers=int(print_data.get("total_layer_num") or 0),
                         metadata_source=meta_source,

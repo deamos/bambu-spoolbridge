@@ -22,6 +22,8 @@ class SliceFilamentUsage:
     used_mm: float
     tray_info_idx: str = ""
     global_tray_id: Optional[int] = None
+    ams_id: Optional[int] = None
+    slot_id: Optional[int] = None
 
 
 @dataclass

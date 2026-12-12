@@ -288,3 +288,81 @@ def test_manual_reassignment_splits_excess_onto_overflow_spool():
     # Live AMS slot updated to the new overflow spool #19
     slot_a1 = db.query(AmsSlot).filter(AmsSlot.slot_label == "A1").first()
     assert slot_a1.spoolman_spool_id == 19
+
+
+def test_h3c_ams_mapping2_and_color_fallback_avoid_dumping_all_filaments_to_slot_1():
+    engine = create_engine("sqlite:///:memory:", future=True)
+    Base.metadata.create_all(bind=engine)
+    db = sessionmaker(bind=engine, future=True)()
+
+    printer = Printer(
+        name="H3C",
+        model="Bambu Lab H3C",
+        connection_mode="cloud",
+        ip_address="",
+        serial_number="SN_H3C_01",
+        access_code_enc="",
+    )
+    db.add(printer)
+    db.flush()
+
+    unit = AmsUnit(printer_id=printer.id, ams_id=32, unit_type="AMS", label="AMS · Unit A", slot_count=9)
+    db.add(unit)
+    db.flush()
+
+    slots = [
+        AmsSlot(printer_id=printer.id, ams_unit_id=unit.id, ams_id=32, tray_id=0, global_tray_id=128, slot_label="A1", is_present=True, tray_type="PLA", tray_color="#FFFFFF", spoolman_spool_id=41, spoolman_spool_name="White", mapping_status="linked"),
+        AmsSlot(printer_id=printer.id, ams_unit_id=unit.id, ams_id=32, tray_id=1, global_tray_id=129, slot_label="A2", is_present=True, tray_type="PLA", tray_color="#000000", spoolman_spool_id=40, spoolman_spool_name="Black", mapping_status="linked"),
+        AmsSlot(printer_id=printer.id, ams_unit_id=unit.id, ams_id=32, tray_id=3, global_tray_id=131, slot_label="A4", is_present=True, tray_type="PLA", tray_color="#DC2626", spoolman_spool_id=33, spoolman_spool_name="Red", mapping_status="linked"),
+        AmsSlot(printer_id=printer.id, ams_unit_id=unit.id, ams_id=32, tray_id=4, global_tray_id=132, slot_label="A5", is_present=True, tray_type="PLA", tray_color="#F472B6", spoolman_spool_id=14, spoolman_spool_name="Pink", mapping_status="linked"),
+        AmsSlot(printer_id=printer.id, ams_unit_id=unit.id, ams_id=32, tray_id=5, global_tray_id=133, slot_label="A6", is_present=True, tray_type="PLA", tray_color="#2563EB", spoolman_spool_id=45, spoolman_spool_name="Blue", mapping_status="linked"),
+    ]
+    db.add_all(slots)
+    db.commit()
+
+    meta = ThreeMFMetadata(
+        filename="wallworm",
+        filaments=[
+            SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#2563EB", used_grams=6.3, used_mm=2120.0, global_tray_id=0),
+            SliceFilamentUsage(virtual_id=2, material="PLA", color_hex="#F472B6", used_grams=7.3, used_mm=2460.0, global_tray_id=0),
+            SliceFilamentUsage(virtual_id=3, material="PLA", color_hex="#DC2626", used_grams=5.9, used_mm=1980.0, global_tray_id=0),
+            SliceFilamentUsage(virtual_id=4, material="PLA", color_hex="#000000", used_grams=0.4, used_mm=120.0, global_tray_id=0),
+        ],
+    )
+
+    # Case 1: ams_mapping2 present while legacy ams_mapping is all zeros
+    job1, _ = start_or_attach_print_job(
+        db,
+        printer,
+        "wallworm",
+        "T_H3C_1",
+        ams_mapping=[0, 0, 0, 0],
+        ams_mapping2=[
+            {"ams_id": 32, "slot_id": 5},
+            {"ams_id": 32, "slot_id": 4},
+            {"ams_id": 32, "slot_id": 3},
+            {"ams_id": 32, "slot_id": 1},
+        ],
+        metadata=meta,
+        total_layers=138,
+    )
+    assert [d.spoolman_spool_id for d in job1.deductions] == [45, 14, 33, 40]
+    assert [d.slot_label for d in job1.deductions] == [
+        "AMS A · Slot 6",
+        "AMS A · Slot 5",
+        "AMS A · Slot 4",
+        "AMS A · Slot 2",
+    ]
+
+    # Case 2: No ams_mapping2 and degenerate all-zero legacy/cloud tray IDs -> color+material fallback
+    job2, _ = start_or_attach_print_job(
+        db,
+        printer,
+        "wallworm",
+        "T_H3C_2",
+        ams_mapping=[0, 0, 0, 0],
+        ams_mapping2=[],
+        metadata=meta,
+        total_layers=138,
+    )
+    assert [d.spoolman_spool_id for d in job2.deductions] == [45, 14, 33, 40]

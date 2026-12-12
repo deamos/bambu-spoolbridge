@@ -6,7 +6,7 @@ from typing import Any, Optional
 from sqlalchemy.orm import Session
 
 from ..models import AmsSlot, FilamentDeduction, PrintJob, Printer, utcnow
-from .color_match import rank_spool_recommendations
+from .color_match import color_similarity_percent, rank_spool_recommendations
 from .spoolman import SpoolmanClient, format_spool_display_name, normalize_hex_color
 from .threemf_parser import ThreeMFMetadata
 
@@ -91,6 +91,48 @@ def format_ams_slot_label(slot: Optional[AmsSlot], global_tray_id: int) -> str:
     return "External Spool"
 
 
+def _find_slot_by_ams_and_tray(
+    db: Session, printer_id: int, ams_id: int, tray_id: int
+) -> Optional[AmsSlot]:
+    return (
+        db.query(AmsSlot)
+        .filter(
+            AmsSlot.printer_id == printer_id,
+            AmsSlot.ams_id == ams_id,
+            AmsSlot.tray_id == tray_id,
+        )
+        .first()
+    )
+
+
+def _find_best_slot_by_color_and_material(
+    db: Session, printer_id: int, color_hex: str, material: str
+) -> Optional[AmsSlot]:
+    """Fallback matcher when printer/cloud reports dummy zero tray indices (e.g. H3C without ams_mapping2)."""
+    slots = (
+        db.query(AmsSlot)
+        .filter(AmsSlot.printer_id == printer_id, AmsSlot.is_present.is_(True))
+        .all()
+    )
+    if not slots:
+        return None
+    target_mat = (material or "").strip().upper()
+    best_slot: Optional[AmsSlot] = None
+    best_score = -1.0
+    for s in slots:
+        sim = color_similarity_percent(color_hex, s.tray_color)
+        slot_mat = (s.tray_type or "").strip().upper()
+        mat_bonus = 15.0 if (target_mat and slot_mat and (target_mat == slot_mat or target_mat in slot_mat or slot_mat in target_mat)) else 0.0
+        score = sim + mat_bonus
+        if score > best_score:
+            best_score = score
+            best_slot = s
+    # Require reasonable color match (>= 70% similarity) so we don't mis-map wildly
+    if best_slot and color_similarity_percent(color_hex, best_slot.tray_color) >= 70.0:
+        return best_slot
+    return None
+
+
 def start_or_attach_print_job(
     db: Session,
     printer: Printer,
@@ -100,6 +142,7 @@ def start_or_attach_print_job(
     metadata: Optional[ThreeMFMetadata],
     total_layers: int = 0,
     metadata_source: Optional[str] = None,
+    ams_mapping2: Optional[list[dict[str, Any]]] = None,
 ) -> tuple[PrintJob, ActivePrintRuntime]:
     """Create a new PrintJob record with planned per-filament rows mapped to current AMS slots."""
     resolved_source = (
@@ -121,17 +164,81 @@ def start_or_attach_print_job(
     db.add(job)
     db.flush()
 
+    mapping2 = ams_mapping2 or []
+    # Detect dummy all-zero legacy ams_mapping sent by H2D/H3C printers (e.g. [0, 0, 0, 0, 0, 0])
+    # when multiple distinct colors are being printed.
+    distinct_colors = {f.color_hex.upper() for f in (metadata.filaments if metadata else []) if f.color_hex}
+    legacy_mapping_is_degenerate = (
+        len(ams_mapping) > 1
+        and len(set(ams_mapping)) == 1
+        and ams_mapping[0] == 0
+        and len(distinct_colors) > 1
+    )
+
     if metadata and metadata.filaments:
         for idx, fil in enumerate(metadata.filaments):
-            # Map virtual filament index to physical global tray ID via ams_mapping or cloud metadata
             map_idx = fil.virtual_id - 1 if fil.virtual_id > 0 else idx
-            if 0 <= map_idx < len(ams_mapping) and ams_mapping[map_idx] >= 0:
-                global_tray_id = ams_mapping[map_idx]
-            elif fil.global_tray_id is not None and fil.global_tray_id >= 0:
-                global_tray_id = fil.global_tray_id
-            else:
+            slot: Optional[AmsSlot] = None
+            global_tray_id: Optional[int] = None
+
+            # Tier 1: Structured MQTT ams_mapping2 (H2D / H2C / H3C explicit {ams_id, slot_id})
+            if 0 <= map_idx < len(mapping2) and isinstance(mapping2[map_idx], dict):
+                m2 = mapping2[map_idx]
+                raw_ams = m2.get("ams_id")
+                raw_slot = m2.get("slot_id")
+                if raw_ams is not None and raw_slot is not None:
+                    try:
+                        a_id = int(raw_ams)
+                        s_id = int(raw_slot)
+                        if a_id >= 0 and s_id >= 0:
+                            slot = _find_slot_by_ams_and_tray(db, printer.id, a_id, s_id)
+                            global_tray_id = (
+                                slot.global_tray_id
+                                if slot is not None
+                                else (a_id if a_id in (254, 255) or a_id >= 128 else (a_id * 4) + s_id)
+                            )
+                    except (TypeError, ValueError):
+                        pass
+
+            # Tier 2: Cloud amsDetailMapping explicit (ams_id, slot_id)
+            if slot is None and fil.ams_id is not None and fil.slot_id is not None and fil.ams_id >= 0 and fil.slot_id >= 0:
+                slot = _find_slot_by_ams_and_tray(db, printer.id, fil.ams_id, fil.slot_id)
+                if slot is not None:
+                    global_tray_id = slot.global_tray_id
+                elif global_tray_id is None:
+                    global_tray_id = (
+                        fil.ams_id
+                        if fil.ams_id in (254, 255) or fil.ams_id >= 128
+                        else (fil.ams_id * 4) + fil.slot_id
+                    )
+
+            # Tier 3: Legacy flat ams_mapping (unless degenerate all-zeros) or cloud global_tray_id
+            if slot is None and not legacy_mapping_is_degenerate:
+                if 0 <= map_idx < len(ams_mapping) and ams_mapping[map_idx] >= 0:
+                    global_tray_id = ams_mapping[map_idx]
+                    slot = _find_slot_by_global_tray(db, printer.id, global_tray_id)
+                elif fil.global_tray_id is not None and fil.global_tray_id >= 0:
+                    # Only trust fil.global_tray_id if it's not a degenerate all-zeros cloud list
+                    all_cloud_zero = (
+                        len(metadata.filaments) > 1
+                        and len(distinct_colors) > 1
+                        and all((f.global_tray_id or 0) == 0 for f in metadata.filaments)
+                    )
+                    if not all_cloud_zero:
+                        global_tray_id = fil.global_tray_id
+                        slot = _find_slot_by_global_tray(db, printer.id, global_tray_id)
+
+            # Tier 4: Color + material match against loaded AMS slots when coordinates were missing/degenerate
+            if slot is None and fil.color_hex:
+                matched = _find_best_slot_by_color_and_material(db, printer.id, fil.color_hex, fil.material)
+                if matched is not None:
+                    slot = matched
+                    global_tray_id = matched.global_tray_id
+
+            if global_tray_id is None:
                 global_tray_id = printer.active_tray_id if printer.active_tray_id is not None else 0
-            slot = _find_slot_by_global_tray(db, printer.id, global_tray_id)
+                slot = _find_slot_by_global_tray(db, printer.id, global_tray_id)
+
             display_slot_label = format_ams_slot_label(slot, global_tray_id)
 
             ded = FilamentDeduction(
