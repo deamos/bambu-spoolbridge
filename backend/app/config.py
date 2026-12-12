@@ -12,7 +12,19 @@ class Settings:
         self.default_swap_policy = os.getenv("DEFAULT_SWAP_POLICY", "hold").strip().lower()
         self.enable_demo_printer = os.getenv("ENABLE_DEMO_PRINTER", "false").strip().lower() == "true"
         self.port = int(os.getenv("PORT", "8080"))
+        self.app_version = self._load_version()
         self._fernet = self._init_fernet()
+
+    def _load_version(self) -> str:
+        env_ver = os.getenv("APP_VERSION", "").strip()
+        if env_ver:
+            return env_ver
+        version_file = Path(__file__).resolve().parents[2] / "version"
+        if version_file.exists():
+            text = version_file.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+        return "dev"
 
     def _init_fernet(self) -> Fernet:
         env_key = os.getenv("ENCRYPTION_KEY", "").strip()

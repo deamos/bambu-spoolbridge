@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from .config import settings
 from .database import init_db
 from .routers import bambu_cloud, history, printers, settings as settings_router, spoolman, swaps
 from .services.bambu_mqtt import mqtt_manager
@@ -36,7 +37,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(
     title="Bambu SpoolBridge API",
     description="Modern Bambu Lab × Spoolman filament monitor with dynamic 1–24+ AMS support and 4-layer spool swap protection",
-    version="1.0.0",
+    version=settings.app_version,
     lifespan=lifespan,
 )
 
@@ -58,7 +59,7 @@ app.include_router(settings_router.router)
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "service": "bambu-spoolbridge", "version": "1.0.0"}
+    return {"status": "ok", "service": "bambu-spoolbridge", "version": settings.app_version}
 
 
 @app.websocket("/ws")

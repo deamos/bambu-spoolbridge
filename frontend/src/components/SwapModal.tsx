@@ -40,15 +40,22 @@ export const SwapModal: React.FC<SwapModalProps> = ({ slot, onClose, onLinked })
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    if (!q) return recommendations;
-    return recommendations.filter(
-      (r) =>
-        r.display_name.toLowerCase().includes(q) ||
-        r.material.toLowerCase().includes(q) ||
-        r.vendor.toLowerCase().includes(q) ||
-        String(r.spool_id).includes(q)
-    );
-  }, [recommendations, search]);
+    const list = !q
+      ? recommendations
+      : recommendations.filter(
+          (r) =>
+            r.display_name.toLowerCase().includes(q) ||
+            r.material.toLowerCase().includes(q) ||
+            r.vendor.toLowerCase().includes(q) ||
+            String(r.spool_id).includes(q)
+        );
+    if (slot.spoolman_spool_id === null) return list;
+    return [...list].sort((a, b) => {
+      if (a.spool_id === slot.spoolman_spool_id) return -1;
+      if (b.spool_id === slot.spoolman_spool_id) return 1;
+      return 0;
+    });
+  }, [recommendations, search, slot.spoolman_spool_id]);
 
   const handleConfirm = async () => {
     if (selectedId === null) return;
@@ -112,6 +119,23 @@ export const SwapModal: React.FC<SwapModalProps> = ({ slot, onClose, onLinked })
             <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
               Printer Telemetry
             </p>
+
+            {slot.mapping_status === "linked" && slot.spoolman_spool_id !== null ? (
+              <div className="rounded-xl border border-bambu/40 bg-bambu/[0.06] p-4">
+                <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                  Currently Linked Spool
+                </p>
+                <p className="mt-1 truncate text-sm font-semibold text-slate-100">
+                  <span className="font-mono text-emerald-300">#{slot.spoolman_spool_id}</span> ·{" "}
+                  {slot.spoolman_spool_name || `Spool #${slot.spoolman_spool_id}`}
+                </p>
+                {slot.spoolman_remaining_g !== null ? (
+                  <p className="mt-1 font-mono text-xs text-slate-400">
+                    {Math.round(slot.spoolman_remaining_g)}g remaining
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
 
             {slot.previous_spool_summary ? (
               <>
@@ -213,6 +237,7 @@ export const SwapModal: React.FC<SwapModalProps> = ({ slot, onClose, onLinked })
               ) : (
                 filtered.map((rec) => {
                   const active = selectedId === rec.spool_id;
+                  const isCurrentlyLinked = slot.spoolman_spool_id === rec.spool_id;
                   const pct =
                     rec.initial_weight > 0
                       ? Math.max(0, Math.min(100, Math.round((rec.remaining_weight / rec.initial_weight) * 100)))
@@ -237,9 +262,16 @@ export const SwapModal: React.FC<SwapModalProps> = ({ slot, onClose, onLinked })
                           <p className="truncate text-sm font-medium text-slate-100">
                             <span className="font-mono text-slate-400">#{rec.spool_id}</span> · {rec.display_name}
                           </p>
-                          <span className="shrink-0 rounded-full bg-bambu/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                            {rec.match_label}
-                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {isCurrentlyLinked ? (
+                              <span className="rounded-full border border-bambu/40 bg-bambu/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                                Currently Linked
+                              </span>
+                            ) : null}
+                            <span className="rounded-full bg-bambu/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                              {rec.match_label}
+                            </span>
+                          </div>
                         </div>
                         <div className="mt-1.5 flex items-center gap-2">
                           <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">

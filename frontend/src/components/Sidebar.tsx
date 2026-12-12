@@ -8,6 +8,7 @@ interface SidebarProps {
   onSelectTab: (tab: NavTab) => void;
   openSwapCount: number;
   pendingCount: number;
+  appVersion?: string;
 }
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
@@ -22,6 +23,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectTab,
   openSwapCount,
   pendingCount,
+  appVersion,
 }) => {
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r border-borderSubtle bg-[#0B0F14]">
@@ -85,6 +87,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <Settings className="h-4 w-4" />
           Settings
         </button>
+        {appVersion ? (
+          <p className="mt-2 px-3 font-mono text-[10px] text-slate-500">
+            v{appVersion}
+          </p>
+        ) : null}
       </div>
     </aside>
   );

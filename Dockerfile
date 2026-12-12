@@ -26,6 +26,7 @@ COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r ./backend/requirements.txt
 
 COPY backend/app ./backend/app
+COPY version ./version
 COPY --from=frontend-builder /build/frontend/dist ./frontend/dist
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh
 

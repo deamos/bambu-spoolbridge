@@ -33,6 +33,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  // Health / Version
+  getHealth: () => request<{ status: string; service: string; version: string }>("/api/health"),
+
   // Printers & Slots
   listPrinters: () => request<Printer[]>("/api/printers"),
   createPrinter: (data: {

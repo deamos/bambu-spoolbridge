@@ -39,7 +39,15 @@ export const SlotCard: React.FC<SlotCardProps> = ({
     ? "border-amber-500/80 bg-amber-500/[0.06] shadow-[0_0_24px_rgba(245,158,11,0.12)]"
     : isActiveExtruding
     ? "border-bambu/80 bg-bambu/[0.06]"
+    : isLinked
+    ? "border-bambu/35 bg-surfaceElevated/60 hover:border-bambu/60"
     : "border-borderSubtle bg-surfaceElevated/60 hover:border-slate-600";
+
+  const primaryTitle = isLinked && slot.spoolman_spool_name
+    ? slot.spoolman_spool_name
+    : slot.is_present
+    ? slot.tray_sub_brands || slot.tray_type || "Loaded Spool"
+    : "Empty Slot";
 
   if (horizontal) {
     return (
@@ -54,10 +62,8 @@ export const SlotCard: React.FC<SlotCardProps> = ({
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
-              <p className="truncate text-sm font-medium text-slate-100">
-                {slot.is_present
-                  ? slot.tray_sub_brands || slot.tray_type || "Loaded Spool"
-                  : "Empty Slot"}
+              <p className="truncate text-sm font-medium text-slate-100" title={primaryTitle}>
+                {primaryTitle}
               </p>
               <span className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
                 {slot.is_rfid ? <Radio className="h-2.5 w-2.5 text-bambu" /> : <Wrench className="h-2.5 w-2.5 text-slate-400" />}
@@ -68,7 +74,11 @@ export const SlotCard: React.FC<SlotCardProps> = ({
               <span className="font-mono tabular-nums">{weightText}</span>
               <span>·</span>
               <span className="truncate">
-                {isLinked ? `#${slot.spoolman_spool_id}` : isSwap ? "Swap Detected" : "Unmapped"}
+                {isLinked
+                  ? `#${slot.spoolman_spool_id}${slot.tray_type ? ` · ${slot.tray_type}` : ""}`
+                  : isSwap
+                  ? "Swap Detected"
+                  : "Unmapped"}
               </span>
               {dryingTemp ? (
                 <span className="ml-auto rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
@@ -123,11 +133,14 @@ export const SlotCard: React.FC<SlotCardProps> = ({
 
       {/* Material & progress */}
       <div className="text-center">
-        <p className="truncate text-xs font-medium text-slate-100">
-          {slot.is_present
-            ? slot.tray_sub_brands || slot.tray_type || "Unknown Filament"
-            : "Empty Slot"}
+        <p className="truncate text-xs font-semibold text-slate-100" title={primaryTitle}>
+          {primaryTitle}
         </p>
+        {isLinked && slot.spoolman_spool_name && slot.tray_type ? (
+          <p className="mt-0.5 truncate font-mono text-[10px] text-slate-400">
+            {slot.tray_type}
+          </p>
+        ) : null}
         <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
           <div
             className="h-full rounded-full transition-all"
@@ -149,7 +162,7 @@ export const SlotCard: React.FC<SlotCardProps> = ({
           <div className="flex items-center justify-between text-[11px] text-slate-400">
             <span className="font-mono tabular-nums text-slate-300">{weightText}</span>
             {isLinked ? (
-              <span className="inline-flex items-center gap-1 rounded bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+              <span className="inline-flex items-center gap-1 rounded-md border border-bambu/35 bg-bambu/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
                 <Link2 className="h-2.5 w-2.5" />#{slot.spoolman_spool_id}
               </span>
             ) : (

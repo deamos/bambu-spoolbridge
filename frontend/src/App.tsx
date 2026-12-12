@@ -18,6 +18,7 @@ export const App: React.FC = () => {
   const [selectedPrinterId, setSelectedPrinterId] = useState<number | null>(null);
   const [activeJob, setActiveJob] = useState<PrintJob | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [appVersion, setAppVersion] = useState("");
   const [pendingCount, setPendingCount] = useState(0);
   const [refreshToken, setRefreshToken] = useState(0);
 
@@ -55,6 +56,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    api
+      .getHealth()
+      .then((h) => setAppVersion(h.version))
+      .catch(() => {});
+  }, []);
 
   // Live WebSocket stream for instant AMS slot & print progress updates
   useEffect(() => {
@@ -118,6 +126,7 @@ export const App: React.FC = () => {
         onSelectTab={setActiveTab}
         openSwapCount={openSwapCount}
         pendingCount={pendingCount}
+        appVersion={appVersion}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
