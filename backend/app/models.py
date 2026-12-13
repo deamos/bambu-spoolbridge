@@ -161,6 +161,9 @@ class PrintJob(Base):
     total_layer_num: Mapped[int] = mapped_column(Integer, default=0)
     remaining_minutes: Mapped[int] = mapped_column(Integer, default=0)
     metadata_source: Mapped[str] = mapped_column(String(40), default="3MF + MQTT")
+    tracking_mode: Mapped[str] = mapped_column(
+        String(32), default="percent_estimate"
+    )  # gcode_layer | active_tray | percent_estimate
     auto_refill_occurred: Mapped[bool] = mapped_column(Boolean, default=False)
     thumbnail_base64: Mapped[str] = mapped_column(Text, default="")
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

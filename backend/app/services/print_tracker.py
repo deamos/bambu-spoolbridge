@@ -1,5 +1,6 @@
 import logging
 import math
+import time
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -26,6 +27,12 @@ class ActivePrintRuntime:
     ams_mapping: list[int] = field(default_factory=list)
     last_active_tray: Optional[int] = None
     refill_transitions: list[AutoRefillTransition] = field(default_factory=list)
+    # Tier 1: Exact per-layer cumulative fraction curves parsed from .3mf G-code
+    per_layer_fractions: dict[int, list[float]] = field(default_factory=dict)
+    # Tier 2: Live MQTT active tray tracking when G-code curves are unavailable
+    seen_trays: set[int] = field(default_factory=set)
+    tray_active_seconds: dict[int, float] = field(default_factory=dict)
+    last_tick_monotonic: Optional[float] = None
 
 
 def calculate_weight_from_length_mm(length_mm: float, density: float, diameter: float = 1.75) -> float:
@@ -150,6 +157,7 @@ def start_or_attach_print_job(
         if metadata_source
         else ("3MF + MQTT" if (metadata and metadata.filaments) else "MQTT Fallback")
     )
+    has_gcode_curves = bool(metadata and metadata.per_layer_fractions)
     job = PrintJob(
         printer_id=printer.id,
         task_id=task_id or "",
@@ -159,6 +167,7 @@ def start_or_attach_print_job(
         layer_num=0,
         total_layer_num=total_layers,
         metadata_source=resolved_source,
+        tracking_mode="gcode_layer" if has_gcode_curves else "percent_estimate",
         thumbnail_base64=metadata.thumbnail_base64 if metadata else "",
     )
     db.add(job)
@@ -263,8 +272,123 @@ def start_or_attach_print_job(
             db.add(ded)
 
     db.flush()
-    runtime = ActivePrintRuntime(job_id=job.id, ams_mapping=list(ams_mapping))
+    runtime = ActivePrintRuntime(
+        job_id=job.id,
+        ams_mapping=list(ams_mapping),
+        per_layer_fractions=dict(metadata.per_layer_fractions) if (metadata and metadata.per_layer_fractions) else {},
+    )
     return job, runtime
+
+
+def _compute_per_deduction_usage(
+    job: PrintJob,
+    runtime: Optional[ActivePrintRuntime],
+    *,
+    is_completed: bool = False,
+) -> tuple[str, dict[int, tuple[float, float]]]:
+    """
+    Calculate per-deduction (grams, mm) using the best available tracking tier:
+      1. `gcode_layer`: Exact per-layer cumulative extrusion curve parsed from .3mf G-code.
+      2. `active_tray`: Live MQTT active-tray tracking (untouched trays stay at 0g; seen trays
+         split estimated total usage weighted by observed active printing time).
+      3. `percent_estimate`: Flat proportional scaling by overall layer/progress fraction.
+    Returns (tracking_mode, {deduction.id: (grams, mm)}).
+    """
+    active_deds = [d for d in job.deductions if not d.is_auto_refill_part]
+    if is_completed:
+        mode = job.tracking_mode or (
+            "gcode_layer"
+            if (runtime and runtime.per_layer_fractions)
+            else "percent_estimate"
+        )
+        return mode, {
+            d.id: (round(d.planned_grams, 3), round(d.planned_mm, 2))
+            for d in active_deds
+        }
+
+    overall_frac = _compute_completion_fraction(job)
+
+    # Tier 1: Exact G-code per-layer curves
+    if runtime and runtime.per_layer_fractions:
+        result: dict[int, tuple[float, float]] = {}
+        layer_idx = max(0, job.layer_num)
+        for d in active_deds:
+            curve = runtime.per_layer_fractions.get(d.virtual_filament_id)
+            if curve:
+                frac = curve[min(layer_idx, len(curve) - 1)]
+            else:
+                frac = overall_frac
+            result[d.id] = (
+                round(d.planned_grams * frac, 3),
+                round(d.planned_mm * frac, 2),
+            )
+        return "gcode_layer", result
+
+    # Tier 2: Live MQTT active-tray tracking
+    if runtime and runtime.seen_trays:
+        seen_deds = [d for d in active_deds if d.global_tray_id in runtime.seen_trays]
+        if seen_deds:
+            if len(active_deds) <= 1:
+                d = active_deds[0]
+                return "active_tray", {
+                    d.id: (
+                        round(d.planned_grams * overall_frac, 3),
+                        round(d.planned_mm * overall_frac, 2),
+                    )
+                }
+
+            total_planned_g = sum(max(0.0, d.planned_grams) for d in active_deds)
+            target_total_g = total_planned_g * overall_frac
+
+            allocated: dict[int, float] = {d.id: 0.0 for d in active_deds}
+            remaining_to_allocate = target_total_g
+            candidates = [d for d in seen_deds if d.planned_grams > 0]
+
+            # Water-filling distribution weighted by observed active time (capped at planned_grams)
+            for _ in range(len(candidates) + 1):
+                if remaining_to_allocate <= 1e-4 or not candidates:
+                    break
+                weights = [
+                    max(0.0, runtime.tray_active_seconds.get(d.global_tray_id, 0.0))
+                    for d in candidates
+                ]
+                total_w = sum(weights)
+                if total_w <= 0.0:
+                    weights = [max(0.0, d.planned_grams - allocated[d.id]) for d in candidates]
+                    total_w = sum(weights)
+                if total_w <= 0.0:
+                    break
+
+                overflow = 0.0
+                next_candidates: list[FilamentDeduction] = []
+                for d, w in zip(candidates, weights):
+                    share = remaining_to_allocate * (w / total_w)
+                    cap = max(0.0, d.planned_grams - allocated[d.id])
+                    if share >= cap:
+                        allocated[d.id] += cap
+                        overflow += share - cap
+                    else:
+                        allocated[d.id] += share
+                        next_candidates.append(d)
+                remaining_to_allocate = overflow
+                candidates = next_candidates
+
+            result = {}
+            for d in active_deds:
+                used_g = round(allocated.get(d.id, 0.0), 3)
+                ratio = (used_g / d.planned_grams) if d.planned_grams > 0 else 0.0
+                used_mm = round(d.planned_mm * min(1.0, max(0.0, ratio)), 2)
+                result[d.id] = (used_g, used_mm)
+            return "active_tray", result
+
+    # Tier 3: Flat percentage fallback
+    return "percent_estimate", {
+        d.id: (
+            round(d.planned_grams * overall_frac, 3),
+            round(d.planned_mm * overall_frac, 2),
+        )
+        for d in active_deds
+    }
 
 
 def record_print_progress(
@@ -289,6 +413,7 @@ def record_print_progress(
     if remaining_minutes >= 0:
         job.remaining_minutes = remaining_minutes
 
+    now_mono = time.monotonic()
     refill_detected = False
     if active_tray_id is not None and active_tray_id not in (255, -1):
         prev_tray = runtime.last_active_tray
@@ -314,14 +439,26 @@ def record_print_progress(
                     active_tray_id,
                     fraction * 100.0,
                 )
+        runtime.seen_trays.add(active_tray_id)
+        dt = (
+            min(60.0, max(0.0, now_mono - runtime.last_tick_monotonic))
+            if runtime.last_tick_monotonic is not None
+            else 1.0
+        )
+        runtime.tray_active_seconds[active_tray_id] = (
+            runtime.tray_active_seconds.get(active_tray_id, 0.0) + max(dt, 0.1)
+        )
         runtime.last_active_tray = active_tray_id
+    runtime.last_tick_monotonic = now_mono
 
     # Update live estimated consumption for active UI display
-    frac = _compute_completion_fraction(job)
+    mode, usage_map = _compute_per_deduction_usage(job, runtime, is_completed=False)
+    job.tracking_mode = mode
     for ded in job.deductions:
-        if ded.status == "pending_confirmation":
-            ded.deducted_grams = round(ded.planned_grams * frac, 2)
-            ded.deducted_mm = round(ded.planned_mm * frac, 1)
+        if ded.status == "pending_confirmation" and ded.id in usage_map:
+            used_g, used_mm = usage_map[ded.id]
+            ded.deducted_grams = round(used_g, 2)
+            ded.deducted_mm = round(used_mm, 1)
 
     return refill_detected
 
@@ -355,7 +492,10 @@ async def finalize_print_job(
         if job.total_layer_num > 0:
             job.layer_num = job.total_layer_num
 
-    completion_fraction = 1.0 if final_status == "completed" else _compute_completion_fraction(job)
+    is_completed = final_status == "completed"
+    completion_fraction = 1.0 if is_completed else _compute_completion_fraction(job)
+    tracking_mode, usage_map = _compute_per_deduction_usage(job, runtime, is_completed=is_completed)
+    job.tracking_mode = tracking_mode
     spools_by_id = {int(s["id"]): s for s in spoolman_spools}
 
     # 1. Apply mid-print Auto-Refill transitions by splitting affected deduction rows
@@ -418,8 +558,13 @@ async def finalize_print_job(
     overflow_deductions: list[FilamentDeduction] = []
     for ded in list(job.deductions):
         if not ded.is_auto_refill_part and not (runtime and any(t.from_global_tray_id == ded.global_tray_id for t in runtime.refill_transitions)):
-            ded.deducted_grams = round(ded.planned_grams * completion_fraction, 3)
-            ded.deducted_mm = round(ded.planned_mm * completion_fraction, 2)
+            if ded.id in usage_map:
+                used_g, used_mm = usage_map[ded.id]
+                ded.deducted_grams = round(used_g, 3)
+                ded.deducted_mm = round(used_mm, 2)
+            else:
+                ded.deducted_grams = round(ded.planned_grams * completion_fraction, 3)
+                ded.deducted_mm = round(ded.planned_mm * completion_fraction, 2)
 
         if ded.deducted_grams <= 0:
             ded.status = "skipped"

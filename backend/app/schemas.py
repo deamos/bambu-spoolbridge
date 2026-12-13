@@ -191,6 +191,7 @@ class PrintJobOut(BaseModel):
     total_layer_num: int
     remaining_minutes: int
     metadata_source: str
+    tracking_mode: str = "percent_estimate"
     auto_refill_occurred: bool
     thumbnail_base64: str
     started_at: datetime

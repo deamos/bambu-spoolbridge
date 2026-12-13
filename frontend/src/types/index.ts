@@ -136,6 +136,7 @@ export interface PrintJob {
   total_layer_num: number;
   remaining_minutes: number;
   metadata_source: string;
+  tracking_mode?: "gcode_layer" | "active_tray" | "percent_estimate" | string;
   auto_refill_occurred: boolean;
   thumbnail_base64: string;
   started_at: string;

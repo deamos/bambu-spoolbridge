@@ -2,6 +2,7 @@ import React from "react";
 import { Box, Flame, Layers } from "lucide-react";
 import { formatUnitAndSlot, resolveDeductionSlotLabel } from "../lib/slotFormat";
 import type { Printer, PrintJob } from "../types";
+import { TrackingModeBadge } from "./TrackingModeBadge";
 
 interface ActivePrintCardProps {
   printer: Printer | null;
@@ -106,9 +107,12 @@ export const ActivePrintCard: React.FC<ActivePrintCardProps> = ({ printer, activ
 
           {/* Live Multi-Spool Deductions */}
           <div className="mt-5 flex-1 border-t border-borderSubtle pt-4">
-            <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Live Multi-Spool Deductions
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                Live Multi-Spool Deductions
+              </p>
+              <TrackingModeBadge mode={activeJob.tracking_mode} />
+            </div>
             <div className="mt-3 space-y-2">
               {activeJob.deductions.length === 0 ? (
                 <p className="text-xs text-slate-500">Waiting for slicer filament telemetry…</p>

@@ -4,6 +4,7 @@ import { api } from "../lib/api";
 import { resolveDeductionSlotLabel } from "../lib/slotFormat";
 import type { FilamentDeduction, HistoryKpis, Printer, PrintJob } from "../types";
 import { ReassignModal } from "../components/ReassignModal";
+import { TrackingModeBadge } from "../components/TrackingModeBadge";
 
 interface HistoryPageProps {
   printers: Printer[];
@@ -236,9 +237,14 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {statusBadge(job)}
-                <span className="rounded-md border border-borderSubtle bg-canvas px-2 py-0.5 font-mono text-[11px] text-slate-300">
-                  {job.metadata_source}
-                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded-md border border-borderSubtle bg-canvas px-2 py-0.5 font-mono text-[11px] text-slate-300">
+                    {job.metadata_source}
+                  </span>
+                  {job.status !== "completed" ? (
+                    <TrackingModeBadge mode={job.tracking_mode} />
+                  ) : null}
+                </div>
               </div>
 
               {job.deductions.length > 0 ? (
@@ -403,9 +409,14 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                     </td>
 
                     <td className="px-4 py-4">
-                      <span className="rounded-md border border-borderSubtle bg-canvas px-2 py-1 font-mono text-[11px] text-slate-300">
-                        {job.metadata_source}
-                      </span>
+                      <div className="flex flex-col items-start gap-1.5">
+                        <span className="rounded-md border border-borderSubtle bg-canvas px-2 py-1 font-mono text-[11px] text-slate-300">
+                          {job.metadata_source}
+                        </span>
+                        {job.status !== "completed" ? (
+                          <TrackingModeBadge mode={job.tracking_mode} />
+                        ) : null}
+                      </div>
                     </td>
 
                     <td className="px-5 py-4 text-right">

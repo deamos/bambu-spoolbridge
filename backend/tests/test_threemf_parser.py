@@ -1,7 +1,11 @@
 import io
 import zipfile
 
-from backend.app.services.threemf_parser import parse_3mf_bytes, parse_slice_info_xml
+from backend.app.services.threemf_parser import (
+    parse_3mf_bytes,
+    parse_gcode_layer_fractions,
+    parse_slice_info_xml,
+)
 
 
 SAMPLE_SLICE_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
@@ -50,3 +54,40 @@ def test_parse_3mf_zip_with_thumbnail():
     assert len(meta.filaments) == 2
     assert meta.total_grams == 60.6
     assert meta.thumbnail_base64.startswith("data:image/png;base64,")
+
+
+def test_parse_gcode_layer_fractions_and_3mf_integration():
+    gcode = """
+M83 ; relative extrusion
+M620 S0A
+T0
+; layer num/total_layer_count: 1/4
+G1 X10 Y10 E10.0
+G1 E-0.8 ; retract
+G1 X20 Y20
+G1 E0.8 ; unretract
+G1 X30 Y30 E10.0
+; layer num/total_layer_count: 2/4
+G1 X40 Y40 E20.0
+; layer num/total_layer_count: 3/4
+M620 S1A
+T1
+G1 X50 Y50 E10.0
+; layer num/total_layer_count: 4/4
+G1 X60 Y60 E30.0
+"""
+    fractions = parse_gcode_layer_fractions(gcode.splitlines())
+    # Filament 1 (T0): 20mm on L1, +20mm on L2 (40mm total) -> 0.5 at L1, 1.0 at L2..L4
+    assert fractions[1] == [0.0, 0.5, 1.0, 1.0, 1.0]
+    # Filament 2 (T1): 0mm on L1..L2, 10mm on L3, +30mm on L4 (40mm total) -> 0.0, 0.0, 0.0, 0.25, 1.0
+    assert fractions[2] == [0.0, 0.0, 0.0, 0.25, 1.0]
+
+    # Verify parse_3mf_bytes automatically parses Metadata/plate_1.gcode
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("Metadata/slice_info.config", SAMPLE_SLICE_XML)
+        zf.writestr("Metadata/plate_1.gcode", gcode.encode("utf-8"))
+
+    meta = parse_3mf_bytes(buf.getvalue(), filename="Multicolor.3mf", plate_index=1)
+    assert meta.per_layer_fractions[1] == [0.0, 0.5, 1.0, 1.0, 1.0]
+    assert meta.per_layer_fractions[2] == [0.0, 0.0, 0.0, 0.25, 1.0]

@@ -366,3 +366,78 @@ def test_h3c_ams_mapping2_and_color_fallback_avoid_dumping_all_filaments_to_slot
         total_layers=138,
     )
     assert [d.spoolman_spool_id for d in job2.deductions] == [45, 14, 33, 40]
+
+
+def test_gcode_layer_tracking_live_and_canceled_deduction():
+    db, printer = _setup_printer_and_slots()
+    spools = {
+        8: {"id": 8, "initial_weight": 1000.0, "used_weight": 0.0, "remaining_weight": 1000.0, "filament": {"name": "PLA Black", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+        19: {"id": 19, "initial_weight": 1000.0, "used_weight": 0.0, "remaining_weight": 1000.0, "filament": {"name": "PLA White", "material": "PLA", "color_hex": "FFFFFF", "density": 1.24, "diameter": 1.75}},
+    }
+    client = FakeSpoolmanClient(spools)
+
+    # Filament 1 (Black) prints entirely on layers 1-2; Filament 2 (White) only starts on layer 3
+    meta = ThreeMFMetadata(
+        filename="Logo.3mf",
+        filaments=[
+            SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#111111", used_grams=50.0, used_mm=16700.0),
+            SliceFilamentUsage(virtual_id=2, material="PLA", color_hex="#FFFFFF", used_grams=10.0, used_mm=3340.0),
+        ],
+        per_layer_fractions={
+            1: [0.0, 0.5, 1.0, 1.0, 1.0],
+            2: [0.0, 0.0, 0.0, 0.5, 1.0],
+        },
+    )
+    job, runtime = start_or_attach_print_job(db, printer, "Logo.3mf", "T_GCODE", [0, 1], meta, total_layers=4)
+    assert job.tracking_mode == "gcode_layer"
+
+    # At layer 2 of 4: Black is 100% done (50g), White hasn't started (0g)
+    record_print_progress(db, job, runtime, progress_percent=50, layer_num=2, total_layer_num=4, remaining_minutes=10, active_tray_id=0)
+    assert job.tracking_mode == "gcode_layer"
+    assert job.deductions[0].deducted_grams == 50.0
+    assert job.deductions[1].deducted_grams == 0.0
+
+    # Cancel at layer 2 -> Black deducts 50g, White is skipped (0g)
+    asyncio.run(finalize_print_job(db, job, runtime, "canceled", client, list(spools.values())))
+    db.commit()
+    assert job.tracking_mode == "gcode_layer"
+    assert job.deductions[0].status == "synced"
+    assert job.deductions[0].deducted_grams == 50.0
+    assert job.deductions[1].status == "skipped"
+    assert job.deductions[1].deducted_grams == 0.0
+    assert spools[8]["remaining_weight"] == 950.0
+    assert spools[19]["remaining_weight"] == 1000.0
+
+
+def test_active_tray_tracking_keeps_untouched_colors_at_zero():
+    db, printer = _setup_printer_and_slots()
+    spools = {
+        8: {"id": 8, "initial_weight": 1000.0, "used_weight": 0.0, "remaining_weight": 1000.0, "filament": {"name": "PLA Black", "material": "PLA", "color_hex": "111111", "density": 1.24, "diameter": 1.75}},
+        19: {"id": 19, "initial_weight": 1000.0, "used_weight": 0.0, "remaining_weight": 1000.0, "filament": {"name": "PLA White", "material": "PLA", "color_hex": "FFFFFF", "density": 1.24, "diameter": 1.75}},
+    }
+    client = FakeSpoolmanClient(spools)
+
+    # No G-code per-layer curves (e.g., Cloud-only mode)
+    meta = ThreeMFMetadata(
+        filename="CloudLogo.3mf",
+        filaments=[
+            SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#111111", used_grams=60.0, used_mm=20000.0),
+            SliceFilamentUsage(virtual_id=2, material="PLA", color_hex="#FFFFFF", used_grams=20.0, used_mm=6600.0),
+        ],
+    )
+    job, runtime = start_or_attach_print_job(db, printer, "CloudLogo.3mf", "T_CLOUD", [0, 1], meta, total_layers=100)
+
+    # Only tray 0 (Black) has been active at layer 25/100 -> 25% of 80g total = 20g goes to Black, White stays 0g
+    record_print_progress(db, job, runtime, progress_percent=25, layer_num=25, total_layer_num=100, remaining_minutes=45, active_tray_id=0)
+    assert job.tracking_mode == "active_tray"
+    assert job.deductions[0].deducted_grams == 20.0
+    assert job.deductions[1].deducted_grams == 0.0
+
+    # Cancel right now -> Black deducts 20g, White is skipped
+    asyncio.run(finalize_print_job(db, job, runtime, "canceled", client, list(spools.values())))
+    db.commit()
+    assert job.tracking_mode == "active_tray"
+    assert job.deductions[0].deducted_grams == 20.0
+    assert job.deductions[0].status == "synced"
+    assert job.deductions[1].deducted_grams == 0.0
+    assert job.deductions[1].status == "skipped"

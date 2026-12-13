@@ -294,6 +294,17 @@ class PrinterMqttWorker:
                             )
                             if meta and meta.filaments:
                                 meta_source = "Bambu Cloud + MQTT"
+                                # Opportunistically enrich with per-layer G-code curves via local FTPS if LAN credentials exist
+                                if not meta.per_layer_fractions and printer.ip_address and access_code:
+                                    ftps_meta = await asyncio.to_thread(
+                                        fetch_3mf_from_printer,
+                                        printer.ip_address,
+                                        access_code,
+                                        str(print_data.get("gcode_file") or filename),
+                                    )
+                                    if ftps_meta and ftps_meta.per_layer_fractions:
+                                        meta.per_layer_fractions = ftps_meta.per_layer_fractions
+                                        meta_source = "Bambu Cloud + 3MF"
                         if (not meta or not meta.filaments) and printer.ip_address and access_code:
                             meta = await asyncio.to_thread(
                                 fetch_3mf_from_printer,

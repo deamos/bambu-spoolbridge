@@ -49,6 +49,17 @@ def _run_sqlite_migrations() -> None:
                 text("ALTER TABLE printers ADD COLUMN connection_mode VARCHAR(16) NOT NULL DEFAULT 'lan'")
             )
 
+        job_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(print_jobs)")).fetchall()
+        }
+        if job_cols and "tracking_mode" not in job_cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE print_jobs ADD COLUMN tracking_mode VARCHAR(32) NOT NULL DEFAULT 'percent_estimate'"
+                )
+            )
+
 
 def get_db() -> Generator[Session, None, None]:
     db = SessionLocal()
