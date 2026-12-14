@@ -15,7 +15,11 @@ DATABASE_URL = f"sqlite:///{settings.db_path}"
 
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False},
+    connect_args={"check_same_thread": False, "timeout": 15.0},
+    pool_size=10,
+    max_overflow=20,
+    pool_timeout=15,
+    pool_pre_ping=True,
     future=True,
 )
 
@@ -24,6 +28,8 @@ engine = create_engine(
 def _set_sqlite_pragma(dbapi_connection, _connection_record):
     cursor = dbapi_connection.cursor()
     cursor.execute("PRAGMA journal_mode=WAL;")
+    cursor.execute("PRAGMA synchronous=NORMAL;")
+    cursor.execute("PRAGMA busy_timeout=15000;")
     cursor.execute("PRAGMA foreign_keys=ON;")
     cursor.close()
 

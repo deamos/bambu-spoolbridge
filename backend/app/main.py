@@ -58,7 +58,7 @@ app.include_router(settings_router.router)
 
 
 @app.get("/api/health")
-def health():
+async def health():
     return {"status": "ok", "service": "bambu-spoolbridge", "version": settings.app_version}
 
 

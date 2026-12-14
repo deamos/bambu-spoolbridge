@@ -1,7 +1,7 @@
 import asyncio
 import json
 import logging
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import WebSocket
 
@@ -22,16 +22,25 @@ class WebSocketManager:
         async with self._lock:
             self._connections.discard(ws)
 
+    async def _send_one(self, ws: WebSocket, message: str, timeout: float = 3.0) -> Optional[WebSocket]:
+        try:
+            await asyncio.wait_for(ws.send_text(message), timeout=timeout)
+            return None
+        except Exception:
+            try:
+                await asyncio.wait_for(ws.close(), timeout=1.0)
+            except Exception:
+                pass
+            return ws
+
     async def broadcast(self, event_type: str, data: Any = None) -> None:
         message = json.dumps({"type": event_type, "data": data or {}}, default=str)
         async with self._lock:
             targets = list(self._connections)
-        dead: list[WebSocket] = []
-        for ws in targets:
-            try:
-                await ws.send_text(message)
-            except Exception:
-                dead.append(ws)
+        if not targets:
+            return
+        results = await asyncio.gather(*(self._send_one(ws, message) for ws in targets))
+        dead = [ws for ws in results if ws is not None]
         if dead:
             async with self._lock:
                 for ws in dead:

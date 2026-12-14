@@ -1,3 +1,4 @@
+import asyncio
 import socket
 import ssl
 from typing import Optional
@@ -137,25 +138,34 @@ async def test_printer_connection(printer_id: int, db: Session = Depends(get_db)
                 "detail": "Signed in to Bambu Cloud, but Bambu User ID (uid) could not be auto-detected. Enter your numeric UID under Settings → Bambu Cloud.",
             }
         broker_host = get_cloud_mqtt_host(creds["region"])
-        try:
+
+        def _probe_cloud_tls() -> None:
             ctx = ssl.create_default_context()
             with socket.create_connection((broker_host, 8883), timeout=5.0) as sock:
                 with ctx.wrap_socket(sock, server_hostname=broker_host):
-                    return {
-                        "reachable": True,
-                        "mqtt_tls_ok": True,
-                        "detail": f"Bambu Cloud TLS MQTT reachable on {broker_host}:8883 (u_{uid})",
-                    }
+                    return
+
+        try:
+            await asyncio.to_thread(_probe_cloud_tls)
+            return {
+                "reachable": True,
+                "mqtt_tls_ok": True,
+                "detail": f"Bambu Cloud TLS MQTT reachable on {broker_host}:8883 (u_{uid})",
+            }
         except Exception as exc:
             return {"reachable": False, "mqtt_tls_ok": False, "detail": str(exc)}
 
-    try:
+    def _probe_lan_tls() -> None:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
         with socket.create_connection((printer.ip_address, 8883), timeout=5.0) as sock:
             with ctx.wrap_socket(sock, server_hostname=printer.ip_address):
-                return {"reachable": True, "mqtt_tls_ok": True, "detail": f"TLS MQTT reachable on {printer.ip_address}:8883"}
+                return
+
+    try:
+        await asyncio.to_thread(_probe_lan_tls)
+        return {"reachable": True, "mqtt_tls_ok": True, "detail": f"TLS MQTT reachable on {printer.ip_address}:8883"}
     except Exception as exc:
         return {"reachable": False, "mqtt_tls_ok": False, "detail": str(exc)}
 

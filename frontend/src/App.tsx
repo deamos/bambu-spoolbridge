@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AddPrinterModal } from "./components/AddPrinterModal";
 import { Header } from "./components/Header";
 import { Sidebar, type NavTab } from "./components/Sidebar";
@@ -26,7 +26,15 @@ export const App: React.FC = () => {
   const [showAddPrinter, setShowAddPrinter] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
+  const loadAllInFlightRef = useRef(false);
+  const loadAllQueuedRef = useRef(false);
+
   const loadAll = useCallback(async () => {
+    if (loadAllInFlightRef.current) {
+      loadAllQueuedRef.current = true;
+      return;
+    }
+    loadAllInFlightRef.current = true;
     try {
       const [printerList, appSettings, kpis] = await Promise.all([
         api.listPrinters(),
@@ -51,8 +59,19 @@ export const App: React.FC = () => {
       }
     } catch {
       // Ignore transient startup errors
+    } finally {
+      loadAllInFlightRef.current = false;
+      if (loadAllQueuedRef.current) {
+        loadAllQueuedRef.current = false;
+        void loadAll();
+      }
     }
   }, [selectedPrinterId]);
+
+  const loadAllRef = useRef(loadAll);
+  useEffect(() => {
+    loadAllRef.current = loadAll;
+  }, [loadAll]);
 
   useEffect(() => {
     loadAll();
@@ -65,35 +84,69 @@ export const App: React.FC = () => {
       .catch(() => {});
   }, []);
 
-  // Live WebSocket stream for instant AMS slot & print progress updates
+  // Live WebSocket stream for instant AMS slot & print progress updates (throttled to avoid API storms)
   useEffect(() => {
     let ws: WebSocket | null = null;
-    let timer: number | null = null;
+    let reconnectTimer: number | null = null;
+    let throttleTimer: number | null = null;
+    let lastRefreshAt = 0;
     let active = true;
+
+    const scheduleRefresh = (immediate: boolean, bumpHistory: boolean) => {
+      if (bumpHistory) {
+        setRefreshToken((n) => n + 1);
+      }
+      const now = Date.now();
+      const elapsed = now - lastRefreshAt;
+      if (immediate || elapsed >= 1000) {
+        if (throttleTimer) {
+          window.clearTimeout(throttleTimer);
+          throttleTimer = null;
+        }
+        lastRefreshAt = now;
+        void loadAllRef.current();
+      } else if (!throttleTimer) {
+        throttleTimer = window.setTimeout(() => {
+          throttleTimer = null;
+          lastRefreshAt = Date.now();
+          void loadAllRef.current();
+        }, 1000 - elapsed);
+      }
+    };
 
     const connect = () => {
       if (!active) return;
       try {
         ws = new WebSocket(createWebSocketUrl());
-        ws.onmessage = () => {
-          loadAll();
-          setRefreshToken((n) => n + 1);
+        ws.onmessage = (event) => {
+          let eventType = "telemetry_update";
+          try {
+            const parsed = JSON.parse(String(event.data || "{}"));
+            if (parsed && typeof parsed.type === "string") {
+              eventType = parsed.type;
+            }
+          } catch {
+            // Fall back to throttled refresh
+          }
+          const isTelemetryOnly = eventType === "telemetry_update";
+          scheduleRefresh(!isTelemetryOnly, !isTelemetryOnly);
         };
         ws.onclose = () => {
-          if (active) timer = window.setTimeout(connect, 4000);
+          if (active) reconnectTimer = window.setTimeout(connect, 4000);
         };
       } catch {
-        if (active) timer = window.setTimeout(connect, 4000);
+        if (active) reconnectTimer = window.setTimeout(connect, 4000);
       }
     };
 
     connect();
     return () => {
       active = false;
-      if (timer) window.clearTimeout(timer);
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (throttleTimer) window.clearTimeout(throttleTimer);
       ws?.close();
     };
-  }, [loadAll]);
+  }, []);
 
   const currentPrinter = useMemo(
     () => printers.find((p) => p.id === selectedPrinterId) || printers[0] || null,

@@ -1,4 +1,5 @@
 import asyncio
+from collections import deque
 import json
 import logging
 import ssl
@@ -20,7 +21,7 @@ from .print_tracker import (
 )
 from .spoolman import SpoolmanClient
 from .swap_engine import sync_printer_ams_telemetry
-from .threemf_parser import fetch_3mf_from_printer
+from .threemf_parser import ThreeMFMetadata, fetch_3mf_from_printer
 from .ws_manager import ws_manager
 
 logger = logging.getLogger(__name__)
@@ -43,7 +44,11 @@ class PrinterMqttWorker:
         self._last_gcode_state: str = "IDLE"
         self._active_runtime: Optional[ActivePrintRuntime] = None
         self._last_ams_sync_ts: float = 0.0
+        self._last_ws_broadcast_ts: float = 0.0
         self._cached_spools: list[dict[str, Any]] = []
+        self._queue_lock = threading.Lock()
+        self._pending_payloads: deque[dict[str, Any]] = deque(maxlen=20)
+        self._draining: bool = False
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -131,7 +136,7 @@ class PrinterMqttWorker:
             try:
                 payload = json.loads(msg.payload.decode("utf-8"))
                 if "print" in payload and isinstance(payload["print"], dict):
-                    self.manager.schedule_coro(self._handle_print_payload(payload["print"]))
+                    self._enqueue_print_payload(payload["print"])
             except Exception as exc:
                 logger.debug("Ignoring malformed MQTT payload for %s: %s", serial, exc)
 
@@ -158,24 +163,152 @@ class PrinterMqttWorker:
                 printer.last_seen = utcnow()
         self.manager.schedule_coro(ws_manager.broadcast("printer_status", {"printer_id": self.printer_id, "connected": connected}))
 
-    async def _handle_print_payload(self, print_data: dict[str, Any]) -> None:
+    def _enqueue_print_payload(self, print_data: dict[str, Any]) -> None:
+        should_schedule = False
+        with self._queue_lock:
+            self._pending_payloads.append(print_data)
+            if not self._draining:
+                self._draining = True
+                should_schedule = True
+        if should_schedule:
+            self.manager.schedule_coro(self._drain_payloads())
+
+    async def _drain_payloads(self) -> None:
+        while True:
+            with self._queue_lock:
+                if not self._pending_payloads or self._stop_event.is_set():
+                    self._draining = False
+                    return
+                print_data = self._pending_payloads.popleft()
+            try:
+                await self._handle_print_payload(print_data)
+            except Exception as exc:
+                logger.warning("Error handling MQTT payload for printer %s: %s", self.printer_id, exc)
+
+    def _read_printer_context(self) -> Optional[dict[str, Any]]:
         with db_session() as db:
             printer = db.query(Printer).filter(Printer.id == self.printer_id).first()
             if not printer:
-                return
+                return None
 
             spoolman_url = _get_setting(db, "spoolman_url", settings.default_spoolman_url)
             swap_policy = _get_setting(db, "swap_policy", settings.default_swap_policy)
-            spoolman_client = SpoolmanClient(spoolman_url)
+            cloud_creds = get_cloud_credentials(db)
+            access_code = settings.decrypt_secret(printer.access_code_enc) if printer.access_code_enc else ""
 
-            # Refresh Spoolman spool cache every 15s (or immediately on state transitions)
-            now = time.monotonic()
-            if spoolman_client.configured and (now - self._last_ams_sync_ts > 15.0 or not self._cached_spools):
-                try:
-                    self._cached_spools = await spoolman_client.list_spools()
-                    self._last_ams_sync_ts = now
-                except Exception as exc:
-                    logger.debug("Spoolman cache refresh failed: %s", exc)
+            active_job = (
+                db.query(PrintJob)
+                .filter(PrintJob.printer_id == printer.id, PrintJob.status == "printing")
+                .order_by(PrintJob.started_at.desc())
+                .first()
+            )
+            active_job_info = (
+                {
+                    "id": active_job.id,
+                    "task_id": active_job.task_id or "",
+                    "filename": active_job.filename or "",
+                    "progress_percent": active_job.progress_percent,
+                }
+                if active_job
+                else None
+            )
+
+            return {
+                "printer_id": printer.id,
+                "serial_number": printer.serial_number,
+                "connection_mode": (printer.connection_mode or "lan").lower(),
+                "ip_address": printer.ip_address or "",
+                "access_code": access_code,
+                "gcode_state": printer.gcode_state or "IDLE",
+                "spoolman_url": spoolman_url,
+                "swap_policy": swap_policy,
+                "cloud_creds": cloud_creds,
+                "active_job": active_job_info,
+            }
+
+    async def _fetch_job_metadata(
+        self,
+        ctx: dict[str, Any],
+        print_data: dict[str, Any],
+        filename: str,
+        task_id: str,
+    ) -> tuple[Optional[ThreeMFMetadata], Optional[str]]:
+        meta: Optional[ThreeMFMetadata] = None
+        meta_source: Optional[str] = None
+        cloud_creds = ctx["cloud_creds"]
+        ip_address = ctx["ip_address"]
+        access_code = ctx["access_code"]
+        serial_number = ctx["serial_number"]
+
+        if ctx["connection_mode"] == "cloud":
+            if cloud_creds.get("access_token"):
+                cloud_client = BambuCloudClient(region=cloud_creds.get("region", "global"))
+                meta = await cloud_client.get_task_metadata(
+                    access_token=cloud_creds["access_token"],
+                    task_id=task_id,
+                    serial_number=serial_number,
+                    filename=filename,
+                )
+                if meta and meta.filaments:
+                    meta_source = "Bambu Cloud + MQTT"
+                    # Opportunistically enrich with per-layer G-code curves via local FTPS if LAN credentials exist
+                    if not meta.per_layer_fractions and ip_address and access_code:
+                        ftps_meta = await asyncio.to_thread(
+                            fetch_3mf_from_printer,
+                            ip_address,
+                            access_code,
+                            str(print_data.get("gcode_file") or filename),
+                        )
+                        if ftps_meta and ftps_meta.per_layer_fractions:
+                            meta.per_layer_fractions = ftps_meta.per_layer_fractions
+                            meta_source = "Bambu Cloud + 3MF"
+            if (not meta or not meta.filaments) and ip_address and access_code:
+                meta = await asyncio.to_thread(
+                    fetch_3mf_from_printer,
+                    ip_address,
+                    access_code,
+                    str(print_data.get("gcode_file") or filename),
+                )
+                if meta and meta.filaments:
+                    meta_source = "3MF + MQTT"
+        else:
+            # Fetch .3mf metadata off the event loop via local FTPS
+            if ip_address and access_code:
+                meta = await asyncio.to_thread(
+                    fetch_3mf_from_printer,
+                    ip_address,
+                    access_code,
+                    str(print_data.get("gcode_file") or filename),
+                )
+                if meta and meta.filaments:
+                    meta_source = "3MF + MQTT"
+            # Optional Bambu Cloud fallback if FTPS failed and user is signed in
+            if (not meta or not meta.filaments) and cloud_creds.get("access_token"):
+                cloud_client = BambuCloudClient(region=cloud_creds.get("region", "global"))
+                meta = await cloud_client.get_task_metadata(
+                    access_token=cloud_creds["access_token"],
+                    task_id=task_id,
+                    serial_number=serial_number,
+                    filename=filename,
+                )
+                if meta and meta.filaments:
+                    meta_source = "Bambu Cloud + MQTT"
+
+        return meta, meta_source
+
+    def _persist_telemetry_and_progress(
+        self,
+        print_data: dict[str, Any],
+        gcode_state: str,
+        cached_spools: list[dict[str, Any]],
+        new_job_meta: Optional[ThreeMFMetadata],
+        new_job_meta_source: Optional[str],
+        should_start_new_job: bool,
+    ) -> dict[str, Any]:
+        with db_session() as db:
+            printer = db.query(Printer).filter(Printer.id == self.printer_id).first()
+            if not printer:
+                return {"swap_slots": [], "finish_job_id": None, "finish_status": None}
 
             # Update printer live telemetry
             printer.connected = True
@@ -198,14 +331,13 @@ class PrinterMqttWorker:
             # 1. Dynamic multi-AMS & External Spool telemetry + 4-Layer Swap Detection
             swap_events = []
             if "ams" in print_data or "vt_tray" in print_data:
-                swap_events = sync_printer_ams_telemetry(db, printer, print_data, self._cached_spools)
+                swap_events = sync_printer_ams_telemetry(db, printer, print_data, cached_spools)
+            swap_slots = [ev.slot_label for ev in swap_events]
 
             # 2. Print Job Lifecycle & Auto-Refill Tracking
-            gcode_state = str(print_data.get("gcode_state") or printer.gcode_state or "IDLE").upper()
             printer.gcode_state = gcode_state
-
-            prev_state = self._last_gcode_state
-            self._last_gcode_state = gcode_state
+            finish_job_id: Optional[int] = None
+            finish_status: Optional[str] = None
 
             if gcode_state in ("RUNNING", "PREPARE"):
                 active_job = (
@@ -214,139 +346,25 @@ class PrinterMqttWorker:
                     .order_by(PrintJob.started_at.desc())
                     .first()
                 )
-                incoming_task_id = str(print_data.get("task_id") or "").strip()
-                incoming_subtask = str(print_data.get("subtask_name") or "").strip()
-
-                # If a different print started (e.g. while container was restarting), finalize the stale job first
-                if active_job:
-                    task_changed = (
-                        bool(incoming_task_id)
-                        and incoming_task_id != "0"
-                        and bool(active_job.task_id)
-                        and active_job.task_id != "0"
-                        and incoming_task_id != active_job.task_id
-                    )
-                    name_changed = (
-                        not task_changed
-                        and bool(incoming_subtask)
-                        and bool(active_job.filename)
-                        and incoming_subtask.lower().replace(".gcode.3mf", "").replace(".3mf", "")
-                        != active_job.filename.lower().replace(".gcode.3mf", "").replace(".3mf", "")
-                        and (not active_job.task_id or active_job.task_id == "0")
-                    )
-                    if task_changed or name_changed:
-                        logger.info(
-                            "Detected new print (%s / %s) superseding stale active job #%s (%s / %s); finalizing old job",
-                            incoming_task_id,
-                            incoming_subtask,
-                            active_job.id,
-                            active_job.task_id,
-                            active_job.filename,
-                        )
-                        stale_status = "completed" if active_job.progress_percent >= 99 else "canceled"
-                        if spoolman_client.configured:
-                            try:
-                                self._cached_spools = await spoolman_client.list_spools()
-                            except Exception:
-                                pass
-                        await finalize_print_job(
-                            db=db,
-                            job=active_job,
-                            runtime=self._active_runtime,
-                            final_status=stale_status,
-                            spoolman_client=spoolman_client,
-                            spoolman_spools=self._cached_spools,
-                            swap_policy=swap_policy,
-                        )
-                        self._active_runtime = None
-                        active_job = None
-
-                if not active_job:
+                if not active_job and should_start_new_job:
                     filename = str(print_data.get("subtask_name") or print_data.get("gcode_file") or "Print.3mf")
-                    task_id = incoming_task_id
+                    task_id = str(print_data.get("task_id") or "").strip()
                     ams_mapping = print_data.get("ams_mapping") or []
                     if not isinstance(ams_mapping, list):
                         ams_mapping = []
                     ams_mapping2 = print_data.get("ams_mapping2") or []
                     if not isinstance(ams_mapping2, list):
                         ams_mapping2 = []
-                    logger.info(
-                        "Starting print job '%s' (task_id=%s) on %s: ams_mapping=%s ams_mapping2=%s",
-                        filename,
-                        task_id,
-                        printer.serial_number,
-                        ams_mapping,
-                        ams_mapping2,
-                    )
-                    access_code = settings.decrypt_secret(printer.access_code_enc) if printer.access_code_enc else ""
-                    cloud_creds = get_cloud_credentials(db)
-                    meta = None
-                    meta_source: Optional[str] = None
-
-                    if (printer.connection_mode or "lan").lower() == "cloud":
-                        if cloud_creds.get("access_token"):
-                            cloud_client = BambuCloudClient(region=cloud_creds.get("region", "global"))
-                            meta = await cloud_client.get_task_metadata(
-                                access_token=cloud_creds["access_token"],
-                                task_id=task_id,
-                                serial_number=printer.serial_number,
-                                filename=filename,
-                            )
-                            if meta and meta.filaments:
-                                meta_source = "Bambu Cloud + MQTT"
-                                # Opportunistically enrich with per-layer G-code curves via local FTPS if LAN credentials exist
-                                if not meta.per_layer_fractions and printer.ip_address and access_code:
-                                    ftps_meta = await asyncio.to_thread(
-                                        fetch_3mf_from_printer,
-                                        printer.ip_address,
-                                        access_code,
-                                        str(print_data.get("gcode_file") or filename),
-                                    )
-                                    if ftps_meta and ftps_meta.per_layer_fractions:
-                                        meta.per_layer_fractions = ftps_meta.per_layer_fractions
-                                        meta_source = "Bambu Cloud + 3MF"
-                        if (not meta or not meta.filaments) and printer.ip_address and access_code:
-                            meta = await asyncio.to_thread(
-                                fetch_3mf_from_printer,
-                                printer.ip_address,
-                                access_code,
-                                str(print_data.get("gcode_file") or filename),
-                            )
-                            if meta and meta.filaments:
-                                meta_source = "3MF + MQTT"
-                    else:
-                        # Fetch .3mf metadata off the event loop via local FTPS
-                        if printer.ip_address and access_code:
-                            meta = await asyncio.to_thread(
-                                fetch_3mf_from_printer,
-                                printer.ip_address,
-                                access_code,
-                                str(print_data.get("gcode_file") or filename),
-                            )
-                            if meta and meta.filaments:
-                                meta_source = "3MF + MQTT"
-                        # Optional Bambu Cloud fallback if FTPS failed and user is signed in
-                        if (not meta or not meta.filaments) and cloud_creds.get("access_token"):
-                            cloud_client = BambuCloudClient(region=cloud_creds.get("region", "global"))
-                            meta = await cloud_client.get_task_metadata(
-                                access_token=cloud_creds["access_token"],
-                                task_id=task_id,
-                                serial_number=printer.serial_number,
-                                filename=filename,
-                            )
-                            if meta and meta.filaments:
-                                meta_source = "Bambu Cloud + MQTT"
-
                     active_job, self._active_runtime = start_or_attach_print_job(
                         db=db,
                         printer=printer,
-                        filename=(meta.filename if meta and meta.filename else filename),
+                        filename=(new_job_meta.filename if new_job_meta and new_job_meta.filename else filename),
                         task_id=task_id,
                         ams_mapping=[int(x) for x in ams_mapping if isinstance(x, (int, str)) and str(x).lstrip("-").isdigit()],
                         ams_mapping2=ams_mapping2,
-                        metadata=meta,
+                        metadata=new_job_meta,
                         total_layers=int(print_data.get("total_layer_num") or 0),
-                        metadata_source=meta_source,
+                        metadata_source=new_job_meta_source,
                     )
 
                 if active_job:
@@ -371,7 +389,6 @@ class PrinterMqttWorker:
                     .first()
                 )
                 if active_job:
-                    # Update final progress from this packet before deciding completed vs canceled
                     if print_data.get("mc_percent") is not None:
                         try:
                             active_job.progress_percent = max(
@@ -379,34 +396,172 @@ class PrinterMqttWorker:
                             )
                         except (TypeError, ValueError):
                             pass
-                    final_status = (
+                    finish_job_id = active_job.id
+                    finish_status = (
                         "completed"
                         if (gcode_state == "FINISH" or (gcode_state == "IDLE" and active_job.progress_percent >= 99))
                         else "canceled"
                     )
-                    # Refresh Spoolman list right before deduction
-                    if spoolman_client.configured:
-                        try:
-                            self._cached_spools = await spoolman_client.list_spools()
-                        except Exception:
-                            pass
-                    await finalize_print_job(
-                        db=db,
-                        job=active_job,
-                        runtime=self._active_runtime,
-                        final_status=final_status,
+
+            return {
+                "swap_slots": swap_slots,
+                "finish_job_id": finish_job_id,
+                "finish_status": finish_status,
+            }
+
+    async def _finalize_job_by_id(
+        self,
+        job_id: int,
+        final_status: str,
+        spoolman_client: SpoolmanClient,
+        swap_policy: str,
+    ) -> None:
+        if spoolman_client.configured:
+            try:
+                self._cached_spools = await spoolman_client.list_spools()
+                self._last_ams_sync_ts = time.monotonic()
+            except Exception:
+                pass
+
+        with db_session() as db:
+            job = db.query(PrintJob).filter(PrintJob.id == job_id).first()
+            if not job or job.status != "printing":
+                return
+            await finalize_print_job(
+                db=db,
+                job=job,
+                runtime=self._active_runtime,
+                final_status=final_status,
+                spoolman_client=spoolman_client,
+                spoolman_spools=self._cached_spools,
+                swap_policy=swap_policy,
+            )
+        self._active_runtime = None
+
+    async def _handle_print_payload(self, print_data: dict[str, Any]) -> None:
+        # Phase 1: Short DB read off the event loop (no DB connection held across awaits)
+        ctx = await asyncio.to_thread(self._read_printer_context)
+        if not ctx:
+            return
+
+        spoolman_client = SpoolmanClient(ctx["spoolman_url"])
+        swap_policy = ctx["swap_policy"]
+
+        # Phase 2: Refresh Spoolman spool cache at most once every 15s (even on errors)
+        now = time.monotonic()
+        if spoolman_client.configured and (now - self._last_ams_sync_ts > 15.0 or (self._last_ams_sync_ts == 0.0 and not self._cached_spools)):
+            self._last_ams_sync_ts = now
+            try:
+                self._cached_spools = await spoolman_client.list_spools()
+            except Exception as exc:
+                logger.debug("Spoolman cache refresh failed: %s", exc)
+
+        gcode_state = str(print_data.get("gcode_state") or ctx["gcode_state"] or "IDLE").upper()
+        prev_state = self._last_gcode_state
+        self._last_gcode_state = gcode_state
+        state_changed = gcode_state != prev_state
+
+        active_job_info = ctx["active_job"]
+        should_start_new_job = False
+        new_job_meta: Optional[ThreeMFMetadata] = None
+        new_job_meta_source: Optional[str] = None
+        job_finalized = False
+
+        if gcode_state in ("RUNNING", "PREPARE"):
+            incoming_task_id = str(print_data.get("task_id") or "").strip()
+            incoming_subtask = str(print_data.get("subtask_name") or "").strip()
+
+            # If a different print started (e.g. while container was restarting), finalize the stale job first
+            if active_job_info:
+                task_changed = (
+                    bool(incoming_task_id)
+                    and incoming_task_id != "0"
+                    and bool(active_job_info["task_id"])
+                    and active_job_info["task_id"] != "0"
+                    and incoming_task_id != active_job_info["task_id"]
+                )
+                name_changed = (
+                    not task_changed
+                    and bool(incoming_subtask)
+                    and bool(active_job_info["filename"])
+                    and incoming_subtask.lower().replace(".gcode.3mf", "").replace(".3mf", "")
+                    != active_job_info["filename"].lower().replace(".gcode.3mf", "").replace(".3mf", "")
+                    and (not active_job_info["task_id"] or active_job_info["task_id"] == "0")
+                )
+                if task_changed or name_changed:
+                    logger.info(
+                        "Detected new print (%s / %s) superseding stale active job #%s (%s / %s); finalizing old job",
+                        incoming_task_id,
+                        incoming_subtask,
+                        active_job_info["id"],
+                        active_job_info["task_id"],
+                        active_job_info["filename"],
+                    )
+                    stale_status = "completed" if active_job_info["progress_percent"] >= 99 else "canceled"
+                    await self._finalize_job_by_id(
+                        job_id=active_job_info["id"],
+                        final_status=stale_status,
                         spoolman_client=spoolman_client,
-                        spoolman_spools=self._cached_spools,
                         swap_policy=swap_policy,
                     )
-                    self._active_runtime = None
+                    active_job_info = None
+                    job_finalized = True
 
-            if swap_events:
-                await ws_manager.broadcast(
-                    "swap_detected",
-                    {"printer_id": printer.id, "slots": [ev.slot_label for ev in swap_events]},
+            if not active_job_info:
+                should_start_new_job = True
+                filename = str(print_data.get("subtask_name") or print_data.get("gcode_file") or "Print.3mf")
+                ams_mapping = print_data.get("ams_mapping") or []
+                ams_mapping2 = print_data.get("ams_mapping2") or []
+                logger.info(
+                    "Starting print job '%s' (task_id=%s) on %s: ams_mapping=%s ams_mapping2=%s",
+                    filename,
+                    incoming_task_id,
+                    ctx["serial_number"],
+                    ams_mapping if isinstance(ams_mapping, list) else [],
+                    ams_mapping2 if isinstance(ams_mapping2, list) else [],
                 )
-            await ws_manager.broadcast("telemetry_update", {"printer_id": printer.id})
+                new_job_meta, new_job_meta_source = await self._fetch_job_metadata(
+                    ctx=ctx,
+                    print_data=print_data,
+                    filename=filename,
+                    task_id=incoming_task_id,
+                )
+
+        # Phase 3: Short DB write off the event loop (commits and closes session immediately)
+        result = await asyncio.to_thread(
+            self._persist_telemetry_and_progress,
+            print_data,
+            gcode_state,
+            self._cached_spools,
+            new_job_meta,
+            new_job_meta_source,
+            should_start_new_job,
+        )
+
+        # Phase 4: Finalize finished/canceled print job if needed
+        if result["finish_job_id"] is not None and result["finish_status"]:
+            await self._finalize_job_by_id(
+                job_id=result["finish_job_id"],
+                final_status=result["finish_status"],
+                spoolman_client=spoolman_client,
+                swap_policy=swap_policy,
+            )
+            job_finalized = True
+
+        # Phase 5: Broadcast over WebSocket with zero DB sessions held (throttled for steady telemetry)
+        swap_slots = result["swap_slots"]
+        if swap_slots:
+            await ws_manager.broadcast(
+                "swap_detected",
+                {"printer_id": self.printer_id, "slots": swap_slots},
+            )
+        if job_finalized:
+            await ws_manager.broadcast("history_updated", {"printer_id": self.printer_id})
+
+        now_ws = time.monotonic()
+        if state_changed or swap_slots or job_finalized or should_start_new_job or (now_ws - self._last_ws_broadcast_ts >= 1.0):
+            self._last_ws_broadcast_ts = now_ws
+            await ws_manager.broadcast("telemetry_update", {"printer_id": self.printer_id})
 
 
 class BambuMqttManager:
