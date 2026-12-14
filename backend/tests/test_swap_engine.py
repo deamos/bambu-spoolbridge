@@ -177,7 +177,7 @@ def test_swap_detection_on_unknown_rfid_and_non_rfid_changes():
     assert a2.previous_spoolman_spool_id == 8
 
 
-def test_h3c_ams_3h_humidity_temp_and_device_extruder_snow_resolution():
+def test_h3c_ams_3h_zone_info_humidity_temp_and_device_extruder_snow_resolution():
     db = _make_db()
     printer = Printer(
         name="H3C Lab",
@@ -189,16 +189,36 @@ def test_h3c_ams_3h_humidity_temp_and_device_extruder_snow_resolution():
     db.add(printer)
     db.flush()
 
-    # H3C AMS 3H reports ams_id=32 with 9 slots, humidity_raw + device.ams temp, and device.extruder.info[].snow
+    # Exact H3C AMS 3H telemetry shape: ams_id=32, 9 slots, zone_info with humidity_raw/temp,
+    # tray_now='255', and device.extruder.info[0].snow = 8199 ((32 << 8) | 7 -> A8)
     payload = {
         "ams": {
             "tray_now": "255",
             "ams": [
                 {
                     "id": "32",
-                    "humidity": "",
-                    "humidity_raw": "28",
-                    "temp": "",
+                    "dry_info": "1",
+                    "info": "240002006",
+                    "zone_info": [
+                        {
+                            "dry_setting": {"dry_duration": -1, "dry_filament": "", "dry_temperature": -1},
+                            "dry_time": 0,
+                            "humidity": "2",
+                            "humidity_raw": "30",
+                            "temp": "29.7",
+                            "zone_id": 0,
+                            "zone_slots": [5, 7],
+                        },
+                        {
+                            "dry_setting": {"dry_duration": -1, "dry_filament": "", "dry_temperature": -1},
+                            "dry_time": 0,
+                            "humidity": "3",
+                            "humidity_raw": "27",
+                            "temp": "30.9",
+                            "zone_id": 1,
+                            "zone_slots": [0, 1, 2, 3, 4, 6, 8],
+                        },
+                    ],
                     "tray": [
                         {"id": str(i), "tray_uuid": "", "tray_type": "PLA", "tray_color": "FFFFFFFF", "remain": 80}
                         for i in range(9)
@@ -207,16 +227,10 @@ def test_h3c_ams_3h_humidity_temp_and_device_extruder_snow_resolution():
             ],
         },
         "device": {
-            "ams": {
-                "info": [
-                    {"id": 32, "temp": "27.4", "humidity_raw": "28"},
-                ]
-            },
             "extruder": {
-                "state": 0x10,  # active extruder id = 1
+                "state": 1,
                 "info": [
-                    {"id": 0, "snow": (32 << 8) | 1},  # slot 1
-                    {"id": 1, "snow": (32 << 8) | 5},  # slot 5 (active!)
+                    {"id": 0, "snow": 8199, "spre": 8199, "star": 8199, "temp": 41},
                 ],
             },
         },
@@ -228,20 +242,74 @@ def test_h3c_ams_3h_humidity_temp_and_device_extruder_snow_resolution():
     unit = db.query(AmsUnit).filter(AmsUnit.printer_id == printer.id, AmsUnit.ams_id == 32).first()
     assert unit is not None
     assert unit.unit_type == "AMS 3H"
-    assert unit.humidity == 28
-    assert unit.temperature == 27.4
+    assert unit.humidity == 28  # avg(30, 27) = 28.5 -> round to 28 (banker's rounding)
+    assert unit.temperature == 30.3  # avg(29.7, 30.9)
 
-    # device.extruder.info[1].snow = (32 << 8) | 5 -> resolves to slot A6's global_tray_id (32*4 + 5 = 133)
+    # snow = 8199 = (32 << 8) | 7 -> resolves to slot A8 (tray_id=7, global_tray_id=135)
     active_tray = resolve_active_tray_id(db, printer.id, payload)
-    slot_a6 = db.query(AmsSlot).filter(AmsSlot.printer_id == printer.id, AmsSlot.ams_id == 32, AmsSlot.tray_id == 5).first()
-    assert slot_a6 is not None
-    assert active_tray == slot_a6.global_tray_id
+    slot_a8 = db.query(AmsSlot).filter(AmsSlot.printer_id == printer.id, AmsSlot.ams_id == 32, AmsSlot.tray_id == 7).first()
+    assert slot_a8 is not None
+    assert active_tray == slot_a8.global_tray_id
+
+    # Delta packet with only tray_now="255" or dummy tray_now="0" (no device.extruder) on H3C must preserve existing active_tray
+    assert resolve_active_tray_id(db, printer.id, {"ams": {"tray_now": "255"}}) is None
+    assert resolve_active_tray_id(db, printer.id, {"ams": {"tray_now": "0"}}) is None
+
+    # When printing from A9 (slot 8 -> snow=8200) even if legacy ams.tray_now="0", must resolve to A9 (136), NOT A1 (128)!
+    slot_a9 = db.query(AmsSlot).filter(AmsSlot.printer_id == printer.id, AmsSlot.ams_id == 32, AmsSlot.tray_id == 8).first()
+    assert slot_a9 is not None
+    printing_a9 = {
+        "ams": {"tray_now": "0"},
+        "device": {"extruder": {"state": 1, "info": [{"id": 0, "snow": (32 << 8) | 8, "temp": 220}]}},
+    }
+    assert resolve_active_tray_id(db, printer.id, printing_a9) == slot_a9.global_tray_id
 
     # Unloaded snow (65280 / 0xFF00) returns 255
-    unloaded_payload = {"device": {"extruder": {"state": 0, "info": [{"id": 0, "snow": 65280}]}}}
+    unloaded_payload = {"device": {"extruder": {"state": 1, "info": [{"id": 0, "snow": 65280, "temp": 41}]}}}
     assert resolve_active_tray_id(db, printer.id, unloaded_payload) == 255
 
-    # 0-based tray_now fallback (e.g. tray_now="4") maps to H3C ams_id=32, tray_id=4 (global_tray_id=132)
-    fallback_payload = {"ams": {"tray_now": "4"}}
-    slot_a5 = db.query(AmsSlot).filter(AmsSlot.printer_id == printer.id, AmsSlot.ams_id == 32, AmsSlot.tray_id == 4).first()
-    assert resolve_active_tray_id(db, printer.id, fallback_payload) == slot_a5.global_tray_id
+
+def test_x1c_tray_now_wins_over_dummy_device_extruder_snow_zero():
+    db = _make_db()
+    printer = _make_printer(db)
+
+    # X1C sends BOTH a real ams.tray_now='5' (B2) AND a dummy device.extruder with snow=0, temp=16711935
+    payload = {
+        "ams": {
+            "tray_now": "5",
+            "ams": [
+                {
+                    "id": "0",
+                    "humidity": "5",
+                    "humidity_raw": "20",
+                    "temp": "23.4",
+                    "tray": [{"id": str(i), "tray_type": "PLA", "tray_color": "FFFFFFFF"} for i in range(4)],
+                },
+                {
+                    "id": "1",
+                    "humidity": "3",
+                    "humidity_raw": "28",
+                    "temp": "23.2",
+                    "tray": [{"id": str(i), "tray_type": "PLA", "tray_color": "2563EBFF"} for i in range(4)],
+                },
+            ],
+        },
+        "device": {
+            "extruder": {
+                "state": 1,
+                "info": [{"id": 0, "snow": 0, "spre": 0, "star": 0, "temp": 16711935}],
+            }
+        },
+    }
+    sync_printer_ams_telemetry(db, printer, payload, [])
+    db.commit()
+
+    # Must resolve to B2 (global_tray_id=5), NOT A1 (0)!
+    assert resolve_active_tray_id(db, printer.id, payload) == 5
+
+    # When X1C unloads (tray_now='255' + dummy snow=0/temp=16711935), must return 255, NOT A1 (0)!
+    unloaded = {
+        "ams": {"tray_now": "255"},
+        "device": {"extruder": {"state": 1, "info": [{"id": 0, "snow": 0, "temp": 16711935}]}},
+    }
+    assert resolve_active_tray_id(db, printer.id, unloaded) == 255
