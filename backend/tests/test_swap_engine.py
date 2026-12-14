@@ -3,7 +3,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.database import Base
 from backend.app.models import AmsSlot, AmsUnit, Printer
-from backend.app.services.swap_engine import sync_printer_ams_telemetry
+from backend.app.services.swap_engine import resolve_active_tray_id, sync_printer_ams_telemetry
 
 
 def _make_db():
@@ -175,3 +175,73 @@ def test_swap_detection_on_unknown_rfid_and_non_rfid_changes():
     assert a2.mapping_status == "swap_detected"
     assert a2.spoolman_spool_id is None
     assert a2.previous_spoolman_spool_id == 8
+
+
+def test_h3c_ams_3h_humidity_temp_and_device_extruder_snow_resolution():
+    db = _make_db()
+    printer = Printer(
+        name="H3C Lab",
+        model="Bambu Lab H3C",
+        ip_address="",
+        serial_number="SN_H3C_TEST_01",
+        access_code_enc="",
+    )
+    db.add(printer)
+    db.flush()
+
+    # H3C AMS 3H reports ams_id=32 with 9 slots, humidity_raw + device.ams temp, and device.extruder.info[].snow
+    payload = {
+        "ams": {
+            "tray_now": "255",
+            "ams": [
+                {
+                    "id": "32",
+                    "humidity": "",
+                    "humidity_raw": "28",
+                    "temp": "",
+                    "tray": [
+                        {"id": str(i), "tray_uuid": "", "tray_type": "PLA", "tray_color": "FFFFFFFF", "remain": 80}
+                        for i in range(9)
+                    ],
+                }
+            ],
+        },
+        "device": {
+            "ams": {
+                "info": [
+                    {"id": 32, "temp": "27.4", "humidity_raw": "28"},
+                ]
+            },
+            "extruder": {
+                "state": 0x10,  # active extruder id = 1
+                "info": [
+                    {"id": 0, "snow": (32 << 8) | 1},  # slot 1
+                    {"id": 1, "snow": (32 << 8) | 5},  # slot 5 (active!)
+                ],
+            },
+        },
+    }
+
+    sync_printer_ams_telemetry(db, printer, payload, [])
+    db.commit()
+
+    unit = db.query(AmsUnit).filter(AmsUnit.printer_id == printer.id, AmsUnit.ams_id == 32).first()
+    assert unit is not None
+    assert unit.unit_type == "AMS 3H"
+    assert unit.humidity == 28
+    assert unit.temperature == 27.4
+
+    # device.extruder.info[1].snow = (32 << 8) | 5 -> resolves to slot A6's global_tray_id (32*4 + 5 = 133)
+    active_tray = resolve_active_tray_id(db, printer.id, payload)
+    slot_a6 = db.query(AmsSlot).filter(AmsSlot.printer_id == printer.id, AmsSlot.ams_id == 32, AmsSlot.tray_id == 5).first()
+    assert slot_a6 is not None
+    assert active_tray == slot_a6.global_tray_id
+
+    # Unloaded snow (65280 / 0xFF00) returns 255
+    unloaded_payload = {"device": {"extruder": {"state": 0, "info": [{"id": 0, "snow": 65280}]}}}
+    assert resolve_active_tray_id(db, printer.id, unloaded_payload) == 255
+
+    # 0-based tray_now fallback (e.g. tray_now="4") maps to H3C ams_id=32, tray_id=4 (global_tray_id=132)
+    fallback_payload = {"ams": {"tray_now": "4"}}
+    slot_a5 = db.query(AmsSlot).filter(AmsSlot.printer_id == printer.id, AmsSlot.ams_id == 32, AmsSlot.tray_id == 4).first()
+    assert resolve_active_tray_id(db, printer.id, fallback_payload) == slot_a5.global_tray_id

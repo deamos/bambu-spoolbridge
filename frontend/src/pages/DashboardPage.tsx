@@ -122,7 +122,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     {unit.humidity !== null ? (
                       <span className="inline-flex items-center gap-1">
                         <Droplets className="h-3.5 w-3.5 text-sky-400" />
-                        Humidity Lv.{unit.humidity}
+                        {unit.humidity > 5 ? `${unit.humidity}% RH` : `Humidity Lv.${unit.humidity}`}
                       </span>
                     ) : null}
                     {unit.temperature !== null ? (
@@ -153,13 +153,27 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     key={unit.id}
                     className="rounded-2xl border border-borderSubtle bg-surface p-4"
                   >
-                    <div className="mb-2.5 flex items-center justify-between">
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
                         <span className="h-2 w-2 rounded-full bg-bambu" />
                         <h2 className="text-sm font-semibold text-slate-100">
                           {unit.label}
                           {unit.unit_type !== "External" ? ` (${unit.slots.length} Slot)` : ""}
                         </h2>
+                      </div>
+                      <div className="flex items-center gap-3 font-mono text-[11px] text-slate-400">
+                        {unit.humidity !== null ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Droplets className="h-3.5 w-3.5 text-sky-400" />
+                            {unit.humidity > 5 ? `${unit.humidity}% RH` : `Humidity Lv.${unit.humidity}`}
+                          </span>
+                        ) : null}
+                        {unit.temperature !== null ? (
+                          <span className="inline-flex items-center gap-1">
+                            <Thermometer className="h-3.5 w-3.5 text-orange-400" />
+                            {unit.temperature.toFixed(1)}°C
+                          </span>
+                        ) : null}
                       </div>
                     </div>
                     {unit.slots.map((slot) => (

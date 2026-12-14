@@ -20,7 +20,7 @@ from .print_tracker import (
     start_or_attach_print_job,
 )
 from .spoolman import SpoolmanClient
-from .swap_engine import sync_printer_ams_telemetry
+from .swap_engine import resolve_active_tray_id, sync_printer_ams_telemetry
 from .threemf_parser import ThreeMFMetadata, fetch_3mf_from_printer
 from .ws_manager import ws_manager
 
@@ -49,6 +49,8 @@ class PrinterMqttWorker:
         self._queue_lock = threading.Lock()
         self._pending_payloads: deque[dict[str, Any]] = deque(maxlen=20)
         self._draining: bool = False
+        self._logged_ams_schema: bool = False
+        self._logged_device_schema: bool = False
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -320,19 +322,62 @@ class PrinterMqttWorker:
             if "chamber_temper" in print_data:
                 printer.chamber_temp = float(print_data["chamber_temper"] or 0.0)
 
-            ams_data = print_data.get("ams") or {}
-            tray_now_raw = ams_data.get("tray_now")
-            if tray_now_raw is not None:
-                try:
-                    printer.active_tray_id = int(tray_now_raw)
-                except (TypeError, ValueError):
-                    pass
+            device_data = print_data.get("device")
+            if isinstance(device_data, dict):
+                if "nozzle_temper" not in print_data:
+                    ext_info = (device_data.get("extruder") or {}).get("info")
+                    if isinstance(ext_info, list) and ext_info and isinstance(ext_info[0], dict):
+                        raw_t = ext_info[0].get("temp")
+                        if raw_t is not None:
+                            try:
+                                printer.nozzle_temp = float(int(raw_t) & 0xFFFF)
+                            except (TypeError, ValueError):
+                                pass
+                if "chamber_temper" not in print_data:
+                    ctc_temp = ((device_data.get("ctc") or {}).get("info") or {}).get("temp")
+                    if ctc_temp is not None:
+                        try:
+                            printer.chamber_temp = float(int(ctc_temp) & 0xFFFF)
+                        except (TypeError, ValueError):
+                            pass
+
+            # One-time compact telemetry schema log per printer to aid debugging new models (e.g., H3C/H2D/H2C)
+            if not self._logged_ams_schema and isinstance(print_data.get("ams"), dict):
+                ams_raw = print_data["ams"]
+                unit_summaries = [
+                    {k: v for k, v in u.items() if k != "tray"}
+                    for u in (ams_raw.get("ams") or [])
+                    if isinstance(u, dict)
+                ]
+                logger.info(
+                    "AMS telemetry schema for %s (%s): tray_now=%r units=%s",
+                    printer.serial_number,
+                    printer.model,
+                    ams_raw.get("tray_now"),
+                    unit_summaries,
+                )
+                self._logged_ams_schema = True
+            if not self._logged_device_schema and isinstance(device_data, dict):
+                logger.info(
+                    "Device telemetry schema for %s (%s): keys=%s extruder=%r ams=%r",
+                    printer.serial_number,
+                    printer.model,
+                    sorted(device_data.keys()),
+                    device_data.get("extruder"),
+                    device_data.get("ams"),
+                )
+                self._logged_device_schema = True
 
             # 1. Dynamic multi-AMS & External Spool telemetry + 4-Layer Swap Detection
             swap_events = []
             if "ams" in print_data or "vt_tray" in print_data:
                 swap_events = sync_printer_ams_telemetry(db, printer, print_data, cached_spools)
             swap_slots = [ev.slot_label for ev in swap_events]
+
+            # Resolve active/extruding tray AFTER AMS slots are synced so (ams_id, slot_id) matches DB slots
+            resolved_tray = resolve_active_tray_id(db, printer.id, print_data)
+            if resolved_tray is not None:
+                printer.active_tray_id = resolved_tray
 
             # 2. Print Job Lifecycle & Auto-Refill Tracking
             printer.gcode_state = gcode_state

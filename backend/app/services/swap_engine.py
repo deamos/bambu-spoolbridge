@@ -33,11 +33,194 @@ def _infer_unit_type(ams_id: int, slot_count: int, raw_unit: dict[str, Any]) -> 
     if ams_id >= 128 or slot_count == 1:
         return "AMS HT"
     hw_ver = str(raw_unit.get("hw_ver") or raw_unit.get("model") or "").upper()
+    if "3H" in hw_ver or ams_id == 32 or slot_count > 4:
+        return "AMS 3H"
     if "LITE" in hw_ver:
         return "AMS Lite"
     if "PRO" in hw_ver or "2" in hw_ver or raw_unit.get("dry_time") is not None:
         return "AMS 2 Pro"
     return "AMS"
+
+
+def _parse_optional_float(raw: Any) -> Optional[float]:
+    if raw is None or isinstance(raw, bool):
+        return None
+    s = str(raw).strip()
+    if not s:
+        return None
+    try:
+        val = float(s)
+    except (TypeError, ValueError):
+        return None
+    if val < -50.0 or val > 200.0:
+        return None
+    return val
+
+
+def _parse_optional_int(raw: Any) -> Optional[int]:
+    val = _parse_optional_float(raw)
+    if val is None:
+        return None
+    return int(round(val))
+
+
+def _extract_device_ams_map(print_payload: dict[str, Any]) -> dict[int, dict[str, Any]]:
+    """Index optional `print.device.ams` entries (used by H2D/H2C/H3C firmware) by numeric AMS unit id."""
+    device = print_payload.get("device")
+    if not isinstance(device, dict):
+        return {}
+    dev_ams = device.get("ams")
+    entries: list[Any] = []
+    if isinstance(dev_ams, dict):
+        if isinstance(dev_ams.get("info"), list):
+            entries = dev_ams["info"]
+        elif isinstance(dev_ams.get("ams"), list):
+            entries = dev_ams["ams"]
+    elif isinstance(dev_ams, list):
+        entries = dev_ams
+
+    by_id: dict[int, dict[str, Any]] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        raw_id = entry.get("id") if entry.get("id") is not None else entry.get("ams_id")
+        if raw_id is None:
+            continue
+        try:
+            by_id[int(raw_id)] = entry
+        except (TypeError, ValueError):
+            continue
+    return by_id
+
+
+def resolve_active_tray_id(
+    db: Session,
+    printer_id: int,
+    print_payload: dict[str, Any],
+) -> Optional[int]:
+    """
+    Resolve the currently active/extruding global_tray_id across both classic Bambu printers
+    (`print.ams.tray_now`) and newer H2D/H2C/H3C printers (`print.device.extruder.info[].snow`).
+    Returns:
+      - matching `AmsSlot.global_tray_id` (or `254` for External Spool) when a slot is active
+      - `255` when the payload explicitly reports no active/loaded tray
+      - `None` when this packet contains no active-tray fields (preserve existing state)
+    """
+    def _lookup_by_ams_and_slot(ams_id: int, slot_id: int) -> int:
+        if ams_id in EXTERNAL_TRAY_IDS:
+            return ams_id
+        slot = (
+            db.query(AmsSlot)
+            .filter(
+                AmsSlot.printer_id == printer_id,
+                AmsSlot.ams_id == ams_id,
+                AmsSlot.tray_id == slot_id,
+            )
+            .first()
+        )
+        if slot is not None:
+            return slot.global_tray_id
+        return _compute_global_tray_id(ams_id, slot_id)
+
+    def _decode_packed_snow(raw_snow: Any) -> Optional[int]:
+        try:
+            snow = int(raw_snow)
+        except (TypeError, ValueError):
+            return None
+        if snow < 0 or snow in (255, 65535, 65280):
+            return 255
+        if snow == 254:
+            return 254
+        unit_id = (snow >> 8) & 0xFF
+        slot_id = snow & 0xFF
+        if unit_id == 255 or slot_id == 255:
+            return 255
+        if unit_id == 254:
+            return 254
+        return _lookup_by_ams_and_slot(unit_id, slot_id)
+
+    # 1. H2D / H2C / H3C: `print.device.extruder` (`state` + `info[].snow`)
+    device = print_payload.get("device")
+    if isinstance(device, dict):
+        extruder = device.get("extruder")
+        if isinstance(extruder, dict):
+            info_list = extruder.get("info")
+            if isinstance(info_list, list) and info_list:
+                active_ext_id: Optional[int] = None
+                raw_state = extruder.get("state")
+                if raw_state is not None:
+                    try:
+                        active_ext_id = (int(raw_state) >> 4) & 0xF
+                    except (TypeError, ValueError):
+                        active_ext_id = None
+
+                # Prefer the currently active extruder if specified
+                ordered = list(info_list)
+                if active_ext_id is not None:
+                    ordered.sort(
+                        key=lambda item: 0
+                        if isinstance(item, dict) and str(item.get("id")) == str(active_ext_id)
+                        else 1
+                    )
+
+                saw_snow = False
+                for item in ordered:
+                    if not isinstance(item, dict) or "snow" not in item:
+                        continue
+                    saw_snow = True
+                    decoded = _decode_packed_snow(item.get("snow"))
+                    if decoded is not None and decoded != 255:
+                        return decoded
+                    # If the explicitly active extruder reports unloaded, trust it
+                    if active_ext_id is not None and str(item.get("id")) == str(active_ext_id):
+                        return 255
+                if saw_snow:
+                    return 255
+
+    # 2. Classic Bambu MQTT: `print.ams.tray_now`
+    ams_data = print_payload.get("ams")
+    if isinstance(ams_data, dict) and ams_data.get("tray_now") is not None:
+        raw_tray = ams_data.get("tray_now")
+        try:
+            tray_val = int(str(raw_tray).strip())
+        except (TypeError, ValueError):
+            return None
+
+        if tray_val < 0 or tray_val in (255, 65535, 65280):
+            return 255
+        if tray_val == 254:
+            return 254
+        # Handle packed (ams_id << 8) | slot_id if ever sent in tray_now
+        if tray_val > 255:
+            return _decode_packed_snow(tray_val)
+
+        # Exact global_tray_id match
+        exact = (
+            db.query(AmsSlot)
+            .filter(AmsSlot.printer_id == printer_id, AmsSlot.global_tray_id == tray_val)
+            .first()
+        )
+        if exact is not None:
+            return exact.global_tray_id
+
+        # Fallback for printers with non-zero ams_id (e.g. H3C ams_id=32) sending 0-based tray index in tray_now
+        if 0 <= tray_val < 16:
+            fallback = (
+                db.query(AmsSlot)
+                .filter(
+                    AmsSlot.printer_id == printer_id,
+                    AmsSlot.tray_id == tray_val,
+                    AmsSlot.ams_id < 254,
+                )
+                .order_by(AmsSlot.ams_id.asc())
+                .first()
+            )
+            if fallback is not None:
+                return fallback.global_tray_id
+
+        return tray_val
+
+    return None
 
 
 def _compute_global_tray_id(ams_id: int, tray_id: int) -> int:
@@ -142,8 +325,9 @@ def sync_printer_ams_telemetry(
     ams_container = print_payload.get("ams") or {}
     ams_list = ams_container.get("ams") or []
     exist_bits = _parse_exist_bits(ams_container.get("tray_exist_bits"))
+    device_ams_map = _extract_device_ams_map(print_payload)
 
-    # 1. Process every dynamically reported AMS / AMS 2 Pro / AMS Lite / AMS HT unit
+    # 1. Process every dynamically reported AMS / AMS 2 Pro / AMS Lite / AMS HT / AMS 3H unit
     for idx, raw_unit in enumerate(ams_list):
         try:
             ams_id = int(raw_unit.get("id", idx))
@@ -176,27 +360,49 @@ def sync_printer_ams_telemetry(
             unit.label = unit_label
             unit.slot_count = slot_count
 
-        if raw_unit.get("humidity") is not None:
-            try:
-                unit.humidity = int(raw_unit["humidity"])
-            except (TypeError, ValueError):
-                pass
-        if raw_unit.get("temp") is not None:
-            try:
-                unit.temperature = float(raw_unit["temp"])
-            except (TypeError, ValueError):
-                pass
-        dry_time = raw_unit.get("dry_time")
-        if dry_time is not None:
-            try:
-                unit.drying_active = int(dry_time) > 0
-            except (TypeError, ValueError):
-                unit.drying_active = False
-        if raw_unit.get("dry_temp") is not None:
-            try:
-                unit.drying_temp = float(raw_unit["dry_temp"])
-            except (TypeError, ValueError):
-                pass
+        dev_unit = device_ams_map.get(ams_id) or {}
+
+        # Humidity: prefer raw RH% (`humidity_raw`, 1..100) when available, else discrete level (`humidity` / `humidity_idx`)
+        hum_raw = _parse_optional_int(
+            raw_unit.get("humidity_raw") if raw_unit.get("humidity_raw") not in (None, "") else dev_unit.get("humidity_raw")
+        )
+        hum_lvl = _parse_optional_int(
+            raw_unit.get("humidity")
+            if raw_unit.get("humidity") not in (None, "")
+            else (
+                raw_unit.get("humidity_idx")
+                if raw_unit.get("humidity_idx") not in (None, "")
+                else dev_unit.get("humidity")
+            )
+        )
+        if hum_raw is not None and 1 <= hum_raw <= 100:
+            unit.humidity = hum_raw
+        elif hum_lvl is not None and hum_lvl > 0:
+            unit.humidity = hum_lvl
+
+        # Temperature: check `temp`, `temperature`, `ams_temp` in both `ams.ams[]` and `device.ams[]`
+        parsed_temp: Optional[float] = None
+        for src in (raw_unit, dev_unit):
+            for key in ("temp", "temperature", "ams_temp"):
+                if key in src and src[key] not in (None, ""):
+                    parsed_temp = _parse_optional_float(src[key])
+                    if parsed_temp is not None:
+                        break
+            if parsed_temp is not None:
+                break
+        if parsed_temp is not None:
+            unit.temperature = parsed_temp
+
+        dry_time = raw_unit.get("dry_time") if raw_unit.get("dry_time") is not None else dev_unit.get("dry_time")
+        if dry_time is not None and str(dry_time).strip() != "":
+            parsed_dry_time = _parse_optional_int(dry_time)
+            if parsed_dry_time is not None:
+                unit.drying_active = parsed_dry_time > 0
+        dry_temp = raw_unit.get("dry_temp") if raw_unit.get("dry_temp") is not None else dev_unit.get("dry_temp")
+        if dry_temp is not None and str(dry_temp).strip() != "":
+            parsed_dry_temp = _parse_optional_float(dry_temp)
+            if parsed_dry_temp is not None:
+                unit.drying_temp = parsed_dry_temp
 
         for tray_idx, raw_tray in enumerate(trays):
             try:
