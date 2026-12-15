@@ -223,9 +223,9 @@ def start_or_attach_print_job(
 
             # Tier 3: Legacy flat ams_mapping (unless degenerate all-zeros) or cloud global_tray_id
             if slot is None and not legacy_mapping_is_degenerate:
+                raw_tier3_tray: Optional[int] = None
                 if 0 <= map_idx < len(ams_mapping) and ams_mapping[map_idx] >= 0:
-                    global_tray_id = ams_mapping[map_idx]
-                    slot = _find_slot_by_global_tray(db, printer.id, global_tray_id)
+                    raw_tier3_tray = ams_mapping[map_idx]
                 elif fil.global_tray_id is not None and fil.global_tray_id >= 0:
                     # Only trust fil.global_tray_id if it's not a degenerate all-zeros cloud list
                     all_cloud_zero = (
@@ -234,10 +234,38 @@ def start_or_attach_print_job(
                         and all((f.global_tray_id or 0) == 0 for f in metadata.filaments)
                     )
                     if not all_cloud_zero:
-                        global_tray_id = fil.global_tray_id
-                        slot = _find_slot_by_global_tray(db, printer.id, global_tray_id)
+                        raw_tier3_tray = fil.global_tray_id
 
-            # Tier 4: Color + material match against loaded AMS slots when coordinates were missing/degenerate
+                if raw_tier3_tray is not None:
+                    candidate = _find_slot_by_global_tray(db, printer.id, raw_tier3_tray)
+                    # Guard against H3C/H2D single-color dummy `0` (ams_id != 0): reject Slot 1 if
+                    # the filament color doesn't match Slot 1 or the printer is actively extruding another slot.
+                    reject_dummy_zero = False
+                    if raw_tier3_tray == 0 and candidate is not None and candidate.ams_id != 0:
+                        has_real_color = bool(fil.color_hex) and fil.color_hex.upper() != "#64748B"
+                        if has_real_color and color_similarity_percent(fil.color_hex, candidate.tray_color) < 70.0:
+                            reject_dummy_zero = True
+                        elif (
+                            len(metadata.filaments) == 1
+                            and printer.active_tray_id not in (None, 255, -1)
+                            and printer.active_tray_id != candidate.global_tray_id
+                        ):
+                            reject_dummy_zero = True
+
+                    if not reject_dummy_zero:
+                        slot = candidate
+                        global_tray_id = candidate.global_tray_id if candidate is not None else raw_tier3_tray
+
+            # Tier 4: For single-color prints, prefer the live active extruding slot if it matches (or color is unknown),
+            # then fall back to color + material match against loaded AMS slots.
+            if slot is None and len(metadata.filaments) == 1 and printer.active_tray_id not in (None, 255, -1):
+                active_slot = _find_slot_by_global_tray(db, printer.id, printer.active_tray_id)
+                if active_slot is not None and active_slot.is_present:
+                    has_real_color = bool(fil.color_hex) and fil.color_hex.upper() != "#64748B"
+                    if not has_real_color or color_similarity_percent(fil.color_hex, active_slot.tray_color) >= 70.0:
+                        slot = active_slot
+                        global_tray_id = active_slot.global_tray_id
+
             if slot is None and fil.color_hex:
                 matched = _find_best_slot_by_color_and_material(db, printer.id, fil.color_hex, fil.material)
                 if matched is not None:
@@ -245,8 +273,10 @@ def start_or_attach_print_job(
                     global_tray_id = matched.global_tray_id
 
             if global_tray_id is None:
-                global_tray_id = printer.active_tray_id if printer.active_tray_id is not None else 0
+                global_tray_id = printer.active_tray_id if printer.active_tray_id not in (None, 255, -1) else 0
                 slot = _find_slot_by_global_tray(db, printer.id, global_tray_id)
+                if slot is not None:
+                    global_tray_id = slot.global_tray_id
 
             display_slot_label = format_ams_slot_label(slot, global_tray_id)
 

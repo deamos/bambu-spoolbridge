@@ -367,6 +367,52 @@ def test_h3c_ams_mapping2_and_color_fallback_avoid_dumping_all_filaments_to_slot
     )
     assert [d.spoolman_spool_id for d in job2.deductions] == [45, 14, 33, 40]
 
+    # Case 3: Single-color H3C print with dummy ams_mapping=[0] while actively extruding Slot 5 (global_tray_id=132)
+    # Must NOT dump to Slot 1 (White #41); must resolve to Slot 5!
+    printer.active_tray_id = 132
+    single_meta = ThreeMFMetadata(
+        filename="Master_Sword_Plate_1.3mf",
+        filaments=[
+            SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#F472B6", used_grams=71.5, used_mm=24000.0, global_tray_id=0),
+        ],
+    )
+    job3, _ = start_or_attach_print_job(
+        db,
+        printer,
+        "Master_Sword_Plate_1.3mf",
+        "T_H3C_3",
+        ams_mapping=[0],
+        ams_mapping2=[],
+        metadata=single_meta,
+        total_layers=91,
+    )
+    assert len(job3.deductions) == 1
+    assert job3.deductions[0].spoolman_spool_id == 14
+    assert job3.deductions[0].global_tray_id == 132
+    assert job3.deductions[0].slot_label == "AMS A · Slot 5"
+
+    # Case 4: Single-color H3C print with unknown/fallback color (#64748B) + dummy [0] -> uses live active_tray_id (Slot 5)
+    fallback_color_meta = ThreeMFMetadata(
+        filename="Master_Sword_NoColor.3mf",
+        filaments=[
+            SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#64748B", used_grams=71.5, used_mm=24000.0, global_tray_id=0),
+        ],
+    )
+    job4, _ = start_or_attach_print_job(
+        db,
+        printer,
+        "Master_Sword_NoColor.3mf",
+        "T_H3C_4",
+        ams_mapping=[0],
+        ams_mapping2=[],
+        metadata=fallback_color_meta,
+        total_layers=91,
+    )
+    assert len(job4.deductions) == 1
+    assert job4.deductions[0].spoolman_spool_id == 14
+    assert job4.deductions[0].global_tray_id == 132
+    assert job4.deductions[0].slot_label == "AMS A · Slot 5"
+
 
 def test_gcode_layer_tracking_live_and_canceled_deduction():
     db, printer = _setup_printer_and_slots()
