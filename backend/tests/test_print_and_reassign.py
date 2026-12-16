@@ -487,3 +487,33 @@ def test_active_tray_tracking_keeps_untouched_colors_at_zero():
     assert job.deductions[0].status == "synced"
     assert job.deductions[1].deducted_grams == 0.0
     assert job.deductions[1].status == "skipped"
+
+
+def test_active_tray_tracking_is_monotonic_and_inactive_spool_never_decreases():
+    db, printer = _setup_printer_and_slots()
+
+    meta = ThreeMFMetadata(
+        filename="MonotonicTest.3mf",
+        filaments=[
+            SliceFilamentUsage(virtual_id=1, material="PLA", color_hex="#111111", used_grams=60.0, used_mm=20000.0),
+            SliceFilamentUsage(virtual_id=2, material="PLA", color_hex="#888888", used_grams=40.0, used_mm=13300.0),
+        ],
+    )
+    job, runtime = start_or_attach_print_job(db, printer, "MonotonicTest.3mf", "T_MONO", [0, 1], meta, total_layers=100)
+
+    # Layers 1..20 print with Black (tray 0): 20% of 100g = 20.0g credited to Black
+    record_print_progress(db, job, runtime, progress_percent=20, layer_num=20, total_layer_num=100, remaining_minutes=80, active_tray_id=0)
+    assert job.deductions[0].deducted_grams == 20.0
+    assert job.deductions[1].deducted_grams == 0.0
+
+    # Printer switches to Gray (tray 1) while still on layer 20 for multiple ticks:
+    # Black must NOT drop even as Gray accumulates active time!
+    for _ in range(5):
+        record_print_progress(db, job, runtime, progress_percent=20, layer_num=20, total_layer_num=100, remaining_minutes=78, active_tray_id=1)
+        assert job.deductions[0].deducted_grams == 20.0
+        assert job.deductions[1].deducted_grams == 0.0
+
+    # Layer advances to 35 while Gray (tray 1) is extruding: +15.0g goes strictly to Gray; Black stays 20.0g
+    record_print_progress(db, job, runtime, progress_percent=35, layer_num=35, total_layer_num=100, remaining_minutes=65, active_tray_id=1)
+    assert job.deductions[0].deducted_grams == 20.0
+    assert job.deductions[1].deducted_grams == 15.0

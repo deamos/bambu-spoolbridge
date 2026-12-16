@@ -33,6 +33,10 @@ class ActivePrintRuntime:
     seen_trays: set[int] = field(default_factory=set)
     tray_active_seconds: dict[int, float] = field(default_factory=dict)
     last_tick_monotonic: Optional[float] = None
+    # Monotonic incremental usage credited to each deduction (keyed by deduction.id)
+    deduction_used_grams: dict[int, float] = field(default_factory=dict)
+    last_allocated_total_g: float = 0.0
+    hydrated_from_db: bool = False
 
 
 def calculate_weight_from_length_mm(length_mm: float, density: float, diameter: float = 1.75) -> float:
@@ -354,7 +358,7 @@ def _compute_per_deduction_usage(
             )
         return "gcode_layer", result
 
-    # Tier 2: Live MQTT active-tray tracking
+    # Tier 2: Live MQTT active-tray tracking (strictly monotonic incremental allocation)
     if runtime and runtime.seen_trays:
         seen_deds = [d for d in active_deds if d.global_tray_id in runtime.seen_trays]
         if seen_deds:
@@ -367,45 +371,46 @@ def _compute_per_deduction_usage(
                     )
                 }
 
+            # Hydrate from persisted DB deductions once (e.g. after a mid-print restart)
+            if not runtime.hydrated_from_db:
+                for d in active_deds:
+                    existing_g = max(0.0, min(d.planned_grams, d.deducted_grams or 0.0))
+                    runtime.deduction_used_grams[d.id] = existing_g
+                runtime.last_allocated_total_g = sum(runtime.deduction_used_grams.values())
+                runtime.hydrated_from_db = True
+
             total_planned_g = sum(max(0.0, d.planned_grams) for d in active_deds)
             target_total_g = total_planned_g * overall_frac
+            delta_g = max(0.0, target_total_g - runtime.last_allocated_total_g)
 
-            allocated: dict[int, float] = {d.id: 0.0 for d in active_deds}
-            remaining_to_allocate = target_total_g
-            candidates = [d for d in seen_deds if d.planned_grams > 0]
-
-            # Water-filling distribution weighted by observed active time (capped at planned_grams)
-            for _ in range(len(candidates) + 1):
-                if remaining_to_allocate <= 1e-4 or not candidates:
-                    break
-                weights = [
-                    max(0.0, runtime.tray_active_seconds.get(d.global_tray_id, 0.0))
-                    for d in candidates
+            if delta_g > 1e-6 and runtime.last_active_tray is not None:
+                # Credit positive progress strictly to the currently extruding tray so
+                # inactive trays never lose usage or move backward.
+                active_targets = [
+                    d
+                    for d in active_deds
+                    if d.global_tray_id == runtime.last_active_tray
+                    and d.planned_grams > runtime.deduction_used_grams.get(d.id, 0.0) + 1e-6
                 ]
-                total_w = sum(weights)
-                if total_w <= 0.0:
-                    weights = [max(0.0, d.planned_grams - allocated[d.id]) for d in candidates]
-                    total_w = sum(weights)
-                if total_w <= 0.0:
-                    break
-
-                overflow = 0.0
-                next_candidates: list[FilamentDeduction] = []
-                for d, w in zip(candidates, weights):
-                    share = remaining_to_allocate * (w / total_w)
-                    cap = max(0.0, d.planned_grams - allocated[d.id])
-                    if share >= cap:
-                        allocated[d.id] += cap
-                        overflow += share - cap
-                    else:
-                        allocated[d.id] += share
-                        next_candidates.append(d)
-                remaining_to_allocate = overflow
-                candidates = next_candidates
+                if active_targets:
+                    remaining_caps = [
+                        max(0.0, d.planned_grams - runtime.deduction_used_grams.get(d.id, 0.0))
+                        for d in active_targets
+                    ]
+                    total_cap = sum(remaining_caps)
+                    credited_total = 0.0
+                    if total_cap > 0.0:
+                        for d, cap in zip(active_targets, remaining_caps):
+                            share = min(cap, delta_g * (cap / total_cap))
+                            runtime.deduction_used_grams[d.id] = (
+                                runtime.deduction_used_grams.get(d.id, 0.0) + share
+                            )
+                            credited_total += share
+                    runtime.last_allocated_total_g += credited_total
 
             result = {}
             for d in active_deds:
-                used_g = round(allocated.get(d.id, 0.0), 3)
+                used_g = round(runtime.deduction_used_grams.get(d.id, 0.0), 3)
                 ratio = (used_g / d.planned_grams) if d.planned_grams > 0 else 0.0
                 used_mm = round(d.planned_mm * min(1.0, max(0.0, ratio)), 2)
                 result[d.id] = (used_g, used_mm)
