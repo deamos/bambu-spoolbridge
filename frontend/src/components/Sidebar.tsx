@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Disc3, History, LayoutDashboard, Printer, Settings, X } from "lucide-react";
+import { Disc3, Github, History, LayoutDashboard, Printer, Settings, X } from "lucide-react";
 
 const HIDE_SUPPORT_KEY = "bambu_spoolbridge_hide_support";
 
@@ -169,11 +169,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </a>
           </div>
         ) : null}
-        {appVersion ? (
-          <p className="mt-2 px-3 font-mono text-[10px] text-slate-500">
-            v{appVersion}
-          </p>
-        ) : null}
+        <div className="mt-2 flex items-center justify-between px-3 font-mono text-[10px] text-slate-500">
+          {appVersion ? <span>v{appVersion}</span> : <span />}
+          <a
+            href="https://github.com/deamos/bambu-spoolbridge"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-slate-500 transition hover:text-slate-300"
+            title="View on GitHub"
+          >
+            <Github className="h-3 w-3" />
+            <span>GitHub</span>
+          </a>
+        </div>
       </div>
       </aside>
     </>
