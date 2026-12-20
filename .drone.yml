@@ -80,11 +80,10 @@ steps:
       - push
       - custom
   commands:
-    - VERSION="$(tr -d '[:space:]' < version)"
+    - VERSION="$(tr -d '[:space:]' < version | sed 's/-nightly$//')"
     - test -n "$VERSION"
-    - NIGHTLY_VERSION="${VERSION%-nightly}-nightly"
-    - printf '%s' "$NIGHTLY_VERSION" > version
-    - printf '%s,nightly' "$NIGHTLY_VERSION" > .tags
+    - printf '%s-nightly' "$VERSION" > version
+    - printf '%s-nightly,nightly' "$VERSION" > .tags
     - cat .tags && echo
 - name: build-dockerfile
   image: woodpeckerci/plugin-docker-buildx
