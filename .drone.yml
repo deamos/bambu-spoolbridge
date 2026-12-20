@@ -82,7 +82,9 @@ steps:
   commands:
     - VERSION="$(tr -d '[:space:]' < version)"
     - test -n "$VERSION"
-    - printf '%s,nightly' "$VERSION" > .tags
+    - NIGHTLY_VERSION="${VERSION%-nightly}-nightly"
+    - printf '%s' "$NIGHTLY_VERSION" > version
+    - printf '%s,nightly' "$NIGHTLY_VERSION" > .tags
     - cat .tags && echo
 - name: build-dockerfile
   image: woodpeckerci/plugin-docker-buildx
