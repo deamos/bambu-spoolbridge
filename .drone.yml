@@ -22,7 +22,67 @@ steps:
       - push
       - custom
   commands:
-    - printf '%s,latest' "$(tr -d '[:space:]' < version)" > .tags
+    - VERSION="$(tr -d '[:space:]' < version)"
+    - test -n "$VERSION"
+    - printf '%s,latest' "$VERSION" > .tags
+    - cat .tags && echo
+- name: build-dockerfile
+  image: woodpeckerci/plugin-docker-buildx
+  privileged: true
+  settings:
+    context: .
+    dockerfile: Dockerfile
+    username:
+      from_secret: docker_username
+    password:
+      from_secret: docker_password
+    repo: deamos/bambu-spoolbridge
+    platforms:
+      - linux/amd64
+      - linux/arm64
+  when:
+    event:
+      - push
+      - custom
+- name: discord notification
+  image: appleboy/drone-discord
+  settings:
+    webhook_id:
+      from_secret: discord_webhook_id
+    webhook_token:
+      from_secret: discord_webhook_token
+  when:
+    status:
+      - success
+      - failure
+
+---
+kind: pipeline
+type: docker
+name: nightly-build
+
+trigger:
+  branch:
+    - nightly
+  event:
+    - push
+    - custom
+
+platform:
+  os: linux
+  arch: amd64
+
+steps:
+- name: send-tags-to-tags-file
+  image: alpine
+  when:
+    event:
+      - push
+      - custom
+  commands:
+    - VERSION="$(tr -d '[:space:]' < version)"
+    - test -n "$VERSION"
+    - printf '%s,nightly' "$VERSION" > .tags
     - cat .tags && echo
 - name: build-dockerfile
   image: woodpeckerci/plugin-docker-buildx
